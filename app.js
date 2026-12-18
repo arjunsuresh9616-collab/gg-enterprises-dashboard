@@ -121,26 +121,70 @@ function avatar(m, lg = false) {
 }
 
 /* ---------- auth ---------- */
-function showLogin(msg) {
+function friendlyAuthError(m) {
+  m = String(m || '');
+  if (/invalid login credentials/i.test(m)) return 'Email or password is wrong. If you usually sign in with a code or link, click "Send me a sign-in link", or use "Forgot password?" to set a new password.';
+  if (/email not confirmed/i.test(m)) return 'This email is not confirmed yet. Check your inbox for the confirmation email.';
+  if (/rate limit|too many/i.test(m)) return 'Too many attempts. Please wait a minute and try again.';
+  if (/signups not allowed|user not found/i.test(m)) return 'There is no login for this email in GG Enterprises.';
+  if (/failed to fetch|network/i.test(m)) return 'Could not reach the server. Check your internet connection and try again.';
+  return m;
+}
+function showLogin(msg, kind = 'info') {
   $('#app').innerHTML = `
   <div class="login-wrap"><div class="card login">
     <div class="brand"><div class="logo">GG</div><div><b>GG Enterprises</b><small>Company dashboard</small></div></div>
-    ${msg ? `<div class="notice info" style="margin-bottom:12px">${esc(msg)}</div>` : ''}
+    <div id="loginMsg" class="notice ${kind === 'err' ? '' : 'info'}" style="margin-bottom:12px" ${msg ? '' : 'hidden'}>${esc(msg || '')}</div>
     <form id="loginForm">
-      ${fields([{ name: 'email', label: 'Email', type: 'email', required: true }, { name: 'password', label: 'Password', type: 'password', hint: 'Leave empty to get a sign-in link by email instead' }])}
-      <button class="btn primary" style="width:100%;justify-content:center">Sign in</button>
+      ${fields([{ name: 'email', label: 'Email', type: 'email', required: true }, { name: 'password', label: 'Password', type: 'password' }])}
+      <button class="btn primary" id="loginBtn" style="width:100%;justify-content:center">Sign in</button>
     </form>
+    <div class="row" style="justify-content:space-between;margin-top:12px">
+      <button type="button" class="btn ghost sm" id="linkBtn">Send me a sign-in link</button>
+      <button type="button" class="btn ghost sm" id="forgotBtn">Forgot password?</button>
+    </div>
   </div></div>`;
-  $('#loginForm').onsubmit = async e => {
+  const form = $('#loginForm'), btn = $('#loginBtn'), box = $('#loginMsg');
+  const say = (text, isErr) => { box.textContent = text; box.className = 'notice ' + (isErr ? '' : 'info'); box.hidden = false; };
+  const busy = (on, text) => { btn.disabled = on; btn.textContent = on ? text : 'Sign in'; };
+  const email = () => form.email.value.trim();
+  form.onsubmit = async e => {
     e.preventDefault();
-    const { email, password } = Object.fromEntries(new FormData(e.target));
-    if (password) {
-      const { error } = await sb.auth.signInWithPassword({ email, password });
-      if (error) toast(error.message, 'err');
-    } else {
-      const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false } });
-      if (error) toast(error.message, 'err'); else showLogin('Check your email for a sign-in link.');
-    }
+    if (!form.password.value) { say('Enter your password, or click "Send me a sign-in link".', true); return; }
+    busy(true, 'Signing in…');
+    try {
+      const { error } = await sb.auth.signInWithPassword({ email: email(), password: form.password.value });
+      if (error) throw error;
+      say('Signed in. Loading your company…', false);
+      await boot(true);
+    } catch (err) { say(friendlyAuthError(err.message), true); busy(false); }
+  };
+  $('#linkBtn').onclick = async () => {
+    if (!form.email.reportValidity()) return;
+    busy(true, 'Sending link…');
+    const { error } = await sb.auth.signInWithOtp({ email: email(), options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false } });
+    busy(false);
+    if (error) say(friendlyAuthError(error.message), true); else say('Check your email for a sign-in link. Open it on this device.', false);
+  };
+  $('#forgotBtn').onclick = async () => {
+    if (!form.email.reportValidity()) return;
+    const { error } = await sb.auth.resetPasswordForEmail(email(), { redirectTo: location.origin + location.pathname });
+    if (error) say(friendlyAuthError(error.message), true); else say('Check your email for a link to set a new password.', false);
+  };
+}
+function showSetPassword() {
+  $('#app').innerHTML = `<div class="login-wrap"><div class="card login">
+    <div class="brand"><div class="logo">GG</div><div><b>Set a new password</b><small>GG Enterprises</small></div></div>
+    <div id="pwMsg" class="notice" style="margin-bottom:12px" hidden></div>
+    <form id="pwForm">${fields([{ name: 'p1', label: 'New password', type: 'password', required: true, hint: 'At least 8 characters' }, { name: 'p2', label: 'Repeat new password', type: 'password', required: true }])}
+    <button class="btn primary" style="width:100%;justify-content:center">Save password</button></form></div></div>`;
+  $('#pwForm').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, box = $('#pwMsg');
+    if (f.p1.value.length < 8 || f.p1.value !== f.p2.value) { box.textContent = 'Passwords must match and be at least 8 characters.'; box.hidden = false; return; }
+    const { error } = await sb.auth.updateUser({ password: f.p1.value });
+    if (error) { box.textContent = friendlyAuthError(error.message); box.hidden = false; return; }
+    toast('Password saved'); boot(true);
   };
 }
 function showNoAccess(email) {
@@ -151,19 +195,32 @@ function showNoAccess(email) {
     <button class="btn" id="out">Sign out</button></div></div>`;
   $('#out').onclick = () => sb.auth.signOut();
 }
-async function boot() {
-  const { data: { session } } = await sb.auth.getSession();
-  const uid = session?.user?.id || null;
-  if (S.bootedFor === uid) return;
-  S.bootedFor = uid;
-  S.session = session;
-  if (!session) return showLogin();
-  const { data: au } = await sb.from('gg_app_users').select('*').eq('user_id', uid).maybeSingle();
-  if (!au) return showNoAccess(session.user.email);
-  S.appUser = au;
-  showApp();
+async function boot(force = false) {
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    const uid = session?.user?.id || null;
+    if (!force && S.bootedFor === uid) return;
+    S.bootedFor = uid;
+    S.session = session;
+    if (!session) return showLogin();
+    const { data: au, error } = await sb.from('gg_app_users').select('*').eq('user_id', uid).maybeSingle();
+    if (error) return showLogin('Signed in, but the company data could not be loaded: ' + error.message, 'err');
+    if (!au) return showNoAccess(session.user.email);
+    S.appUser = au;
+    showApp();
+  } catch (err) {
+    console.error(err);
+    showLogin('Something went wrong while loading: ' + friendlyAuthError(err.message), 'err');
+  }
 }
-sb.auth.onAuthStateChange(() => setTimeout(boot, 0));
+sb.auth.onAuthStateChange(evt => {
+  if (evt === 'PASSWORD_RECOVERY') { S.bootedFor = 'recovery'; setTimeout(showSetPassword, 0); return; }
+  if (evt === 'SIGNED_OUT') { S.bootedFor = undefined; S.appUser = null; }
+  if (S.bootedFor === 'recovery' && evt !== 'SIGNED_OUT') return;
+  setTimeout(boot, 0);
+});
+window.addEventListener('error', e => toast('Error: ' + (e.message || 'unknown'), 'err'));
+window.addEventListener('unhandledrejection', e => toast('Error: ' + (e.reason?.message || e.reason || 'unknown'), 'err'));
 
 /* ---------- shell & routing ---------- */
 const NAV = [

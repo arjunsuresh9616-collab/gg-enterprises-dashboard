@@ -11,7 +11,8 @@
 <body>
   <div id="app"><div class="boot">Loading GG Enterprises…</div></div>
   <div id="toasts"></div>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script>if (!window.supabase) document.getElementById('app').innerHTML = '<div class="boot">Could not load the sign-in library. Check your internet connection and refresh the page.</div>';</script>
   <script src="app.js"></script>
 </body>
 </html>
