@@ -252,6 +252,7 @@ async function route() {
   const fn = ROUTES[name] || ROUTES.dashboard;
   const navKey = { project: 'projects', department: 'departments', member: 'team' }[name] || name;
   $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.route === navKey));
+  $$('.modal-back').forEach(m => m.remove());
   const main = $('#main');
   main.innerHTML = '<div class="loading">Loading…</div>';
   try {
@@ -383,7 +384,7 @@ function assistantBar() {
     <form id="ask"><textarea name="text" rows="2" placeholder="e.g. Diwali-ku munnadi 50 kitchen products listing ready pannu, Amazon-la upload pannanum" required></textarea>
       <div class="ask-row"><select name="lang"><option value="en-IN">English / Tanglish</option><option value="ta-IN">தமிழ்</option></select>
       <button type="button" class="btn ghost" id="mic">🎤 Speak</button><div style="flex:1"></div><button class="btn primary">Send instruction</button></div></form>
-    <p class="small muted" style="margin:10px 0 0">The AI planner isn't connected yet. Your exact words are saved and wait on the Assistant page.</p>
+    <p class="small muted" style="margin:10px 0 0">Your exact words are saved. At the next agent check (every 4 hours) the assistant turns them into a plan for you to approve on the Assistant page.</p>
   </div>`;
 }
 function wireAssistantBar(el) {
@@ -417,21 +418,100 @@ function wireAssistantBar(el) {
 
 /* ================= ASSISTANT ================= */
 ROUTES.assistant = async el => {
-  const list = isCEO() ? await run(sb.from('gg_instructions').select('*').order('created_at', { ascending: false }).limit(100)) : [];
-  const projects = isCEO() ? await run(sb.from('gg_projects').select('id,name,instruction_id').not('instruction_id', 'is', null)) : [];
+  const [list, cards, projects, runs] = isCEO() ? await Promise.all([
+    run(sb.from('gg_instructions').select('*').order('created_at', { ascending: false }).limit(100)),
+    run(sb.from('gg_interpretations').select('*').order('version', { ascending: false })),
+    run(sb.from('gg_projects').select('id,name,instruction_id').not('instruction_id', 'is', null)),
+    run(sb.from('gg_agent_runs').select('*').order('started_at', { ascending: false }).limit(8)),
+  ]) : [[], [], [], await run(sb.from('gg_agent_runs').select('*').order('started_at', { ascending: false }).limit(8))];
+  const latest = id => cards.find(c => c.instruction_id === id);
+  const lastRun = runs[0];
   el.innerHTML = `${head('Executive AI Assistant')}
   <div class="stack">${isCEO() ? assistantBar() : ''}
+    <div class="notice info">Agents check for new work every 4 hours. ${lastRun ? `Last check: ${fmtTime(lastRun.finished_at || lastRun.started_at)} (${esc(label(lastRun.status))}${lastRun.summary ? ' · ' + esc(lastRun.summary) : ''}).` : 'No check has run yet.'}</div>
     <div class="card"><div class="card-head"><h2>Your instructions</h2><span class="muted small">Exact words kept, linked to the work they became</span></div>
     <div class="list">${list.length ? list.map(i => {
       const p = projects.find(p => p.instruction_id === i.id);
-      return `<div class="item"><div class="grow"><div class="title">“${esc(i.raw_text)}”</div>
-        <div class="small muted">${fmtTime(i.created_at)} · ${esc(label(i.input_mode))} · ${esc(label(i.language))}${p ? ` · became project <a href="#/project/${p.id}">${esc(p.name)}</a>` : ''}</div></div>
-        ${pill(i.status)}${!p ? `<button class="btn sm" data-proj="${i.id}">Turn into project</button>` : ''}</div>`;
-    }).join('') : '<div class="empty">No instructions yet.</div>'}</div></div></div>`;
+      const c = latest(i.id);
+      return `<div class="item" style="align-items:flex-start;flex-direction:column;gap:8px"><div class="row" style="width:100%"><div class="grow"><div class="title">“${esc(i.raw_text)}”</div>
+        <div class="small muted">${fmtTime(i.created_at)} · ${esc(label(i.input_mode))} · ${esc(label(i.language))}${p ? ` · became project <a href="#/project/${p.id}">${esc(p.name)}</a>` : ''}${i.ceo_notes ? ` · your notes: ${esc(i.ceo_notes)}` : ''}</div></div>
+        ${pill(i.status)}${!p && !c ? `<button class="btn sm" data-proj="${i.id}">Make project myself</button>` : ''}</div>
+        ${c && !p && c.status !== 'rejected' ? interpretationCard(c) : ''}
+        ${!c && i.status === 'received' ? '<div class="small muted">Waiting for the next agent check to plan this.</div>' : ''}</div>`;
+    }).join('') : '<div class="empty">No instructions yet.</div>'}</div></div>
+    <div class="card"><div class="card-head"><h2>Agent runs</h2></div><div class="list">${runs.map(r => `<div class="item"><div class="grow"><div class="title">${fmtTime(r.started_at)}</div><div class="small muted">${r.instructions_planned} planned · ${r.tasks_done} tasks done · ${r.tasks_blocked} blocked${r.summary ? ' · ' + esc(r.summary) : ''}${r.error ? ' · ' + esc(r.error) : ''}</div></div>${pill(r.status)}</div>`).join('') || '<div class="empty">No runs yet.</div>'}</div></div>
+  </div>`;
   wireAssistantBar(el);
   const f = $('#ask', el); if (f) f.addEventListener('submit', () => setTimeout(rerender, 400));
   $$('[data-proj]', el).forEach(b => b.onclick = () => newProject(list.find(i => i.id === b.dataset.proj)));
+  $$('[data-card-approve]', el).forEach(b => b.onclick = () => approvePlan(cards.find(c => c.id === b.dataset.cardApprove), list));
+  $$('[data-card-reply]', el).forEach(b => b.onclick = () => {
+    const c = cards.find(x => x.id === b.dataset.cardReply);
+    modal('Answer & re-plan', fields([{ name: 'notes', label: 'Your answers or changes', type: 'textarea', rows: 4, required: true, hint: 'The assistant re-plans at the next check, keeping your original words' }]), {
+      onSubmit: async v => {
+        const i = list.find(x => x.id === c.instruction_id);
+        await run(sb.from('gg_interpretations').update({ status: 'edited' }).eq('id', c.id));
+        await run(sb.from('gg_instructions').update({ status: 'received', ceo_notes: [i.ceo_notes, v.notes].filter(Boolean).join(' | ') }).eq('id', c.instruction_id));
+        toast('Sent back for re-planning'); rerender();
+      }
+    });
+  });
+  $$('[data-card-reject]', el).forEach(b => b.onclick = async () => {
+    const c = cards.find(x => x.id === b.dataset.cardReject);
+    await run(sb.from('gg_interpretations').update({ status: 'rejected' }).eq('id', c.id));
+    await run(sb.from('gg_instructions').update({ status: 'rejected' }).eq('id', c.instruction_id));
+    toast('Plan rejected'); rerender();
+  });
 };
+function interpretationCard(c) {
+  const u = c.understood || {};
+  const plan = Array.isArray(c.plan) ? c.plan : [];
+  const asm = Array.isArray(c.assumptions) ? c.assumptions : [];
+  const apr = Array.isArray(c.approvals_needed) ? c.approvals_needed : [];
+  const qs = Array.isArray(u.questions) ? u.questions : [];
+  const decided = c.status === 'approved';
+  return `<div class="card" style="width:100%;background:#fbfaff;border-color:#ddd7ff">
+    <div class="card-head"><div class="ai-dot" style="width:22px;height:22px"></div><h3>Interpretation card</h3><span class="muted small">version ${c.version}</span><div class="spacer"></div>${pill(c.risk_level === 'low' ? 'low risk' : c.risk_level + ' risk')}</div>
+    <dl class="kv">
+      <dt>What I understood</dt><dd><b>${esc(u.objective || '')}</b>${u.project_name ? `<div class="small muted">Project: ${esc(u.project_name)}</div>` : ''}</dd>
+      ${u.deliverables ? `<dt>Deliverables</dt><dd>${esc(Array.isArray(u.deliverables) ? u.deliverables.join(', ') : u.deliverables)}</dd>` : ''}
+      ${u.deadline ? `<dt>Deadline</dt><dd>${esc(u.deadline)}</dd>` : ''}
+      ${u.acceptance_criteria ? `<dt>Done means</dt><dd>${esc(Array.isArray(u.acceptance_criteria) ? u.acceptance_criteria.join('; ') : u.acceptance_criteria)}</dd>` : ''}
+      ${asm.length ? `<dt>What I assumed</dt><dd>${asm.map(a => '• ' + esc(a)).join('<br>')}</dd>` : ''}
+      ${qs.length ? `<dt>Questions for you</dt><dd>${qs.map(a => '• ' + esc(a)).join('<br>')}</dd>` : ''}
+    </dl>
+    <div class="section-label" style="margin-top:0">The plan (${plan.length} tasks)</div>
+    <div class="table-wrap"><table><thead><tr><th>#</th><th>Task</th><th>Department</th><th>Who</th><th>Why them</th></tr></thead><tbody>
+    ${plan.map((t, n) => `<tr><td>${n + 1}</td><td><b>${esc(t.title)}</b>${t.depends_on && t.depends_on.length ? `<div class="small muted">after task ${t.depends_on.map(x => Number(x) + 1).join(', ')}</div>` : ''}</td><td>${esc(deptName(t.department_id))}</td><td>${esc(memberName(t.assignee_member_id))}</td><td class="small">${esc(t.assignment_reason || '')}</td></tr>`).join('')}
+    </tbody></table></div>
+    ${apr.length ? `<div class="notice" style="margin-top:10px"><b>Needs your approval:</b> ${apr.map(esc).join(' · ')}</div>` : ''}
+    ${decided ? '' : `<div class="row" style="margin-top:12px"><button class="btn good" data-card-approve="${c.id}">Approve plan</button><button class="btn" data-card-reply="${c.id}">Answer & re-plan</button><button class="btn bad" data-card-reject="${c.id}">Reject</button></div>`}
+  </div>`;
+}
+async function approvePlan(c, list) {
+  const u = c.understood || {};
+  const plan = Array.isArray(c.plan) ? c.plan : [];
+  const i = list.find(x => x.id === c.instruction_id);
+  const due = /^\d{4}-\d{2}-\d{2}$/.test(u.deadline || '') ? u.deadline : null;
+  const p = await run(sb.from('gg_projects').insert({ name: u.project_name || i.raw_text.slice(0, 60), description: u.objective || i.raw_text, instruction_id: c.instruction_id, owner_member_id: myId(), status: 'active', priority: u.priority || 'medium', due_date: due, batch_size: 50 }).select().single());
+  const created = [];
+  for (const t of plan) {
+    const row = await run(sb.from('gg_tasks').insert({
+      title: t.title, objective: t.objective || null, deliverables: t.deliverables || null, acceptance_criteria: t.acceptance_criteria || null,
+      project_id: p.id, instruction_id: c.instruction_id, department_id: S.core.dept[t.department_id] ? t.department_id : null,
+      assignee_member_id: S.core.member[t.assignee_member_id] ? t.assignee_member_id : null, assigned_by_member_id: myId(),
+      assignment_reason: t.assignment_reason || null, priority: t.priority || 'medium', risk_level: t.risk_level || 'low', status: 'planned',
+    }).select().single());
+    created.push(row);
+  }
+  const deps = [];
+  plan.forEach((t, n) => (t.depends_on || []).forEach(d => { if (created[d] && created[n]) deps.push({ task_id: created[n].id, depends_on_task_id: created[d].id }); }));
+  if (deps.length) await run(sb.from('gg_task_dependencies').insert(deps));
+  await run(sb.from('gg_interpretations').update({ status: 'approved' }).eq('id', c.id));
+  await run(sb.from('gg_instructions').update({ status: 'approved' }).eq('id', c.instruction_id));
+  toast(`Plan approved: ${created.length} tasks created. Agents start at the next check.`);
+  location.hash = '#/project/' + p.id;
+}
 
 /* ================= PROJECTS ================= */
 async function newProject(instruction) {
@@ -559,11 +639,12 @@ ROUTES.tasks = async el => {
 };
 
 async function openTask(id) {
-  const [t, evidence, history, declines] = await Promise.all([
+  const [t, evidence, history, declines, outputs] = await Promise.all([
     run(sb.from('gg_tasks').select('*').eq('id', id).single()),
     run(sb.from('gg_task_evidence').select('*').eq('task_id', id).order('created_at')),
     run(sb.from('gg_task_status_history').select('*').eq('task_id', id).order('created_at')),
     run(sb.from('gg_task_declines').select('*').eq('task_id', id).order('created_at')),
+    run(sb.from('gg_task_outputs').select('*').eq('task_id', id).order('created_at', { ascending: false })),
   ]);
   const mine = t.assignee_member_id && t.assignee_member_id === myId();
   const canWork = mine || isMgr();
@@ -594,6 +675,7 @@ async function openTask(id) {
       ${mine && !['verified', 'approved', 'live'].includes(st) ? '<button type="button" class="btn sm bad" id="decline">Decline task</button>' : ''}
       ${isMgr() ? '<button type="button" class="btn sm" id="reassign">Reassign</button>' : ''}</div>
     ${actions.some(([s]) => needsEvidence(s)) ? '<p class="small muted">Verifying needs evidence: an output file, a check result or a live link.</p>' : ''}
+    ${outputs.length ? `<div class="section-label">Agent output</div>${outputs.map(o => `<div class="card" style="background:#fbfaff;margin-bottom:8px">${o.title ? `<b>${esc(o.title)}</b><br>` : ''}<div class="small muted" style="margin-bottom:6px">${esc(memberName(o.member_id))} · ${fmtTime(o.created_at)}</div><div style="white-space:pre-wrap;max-height:360px;overflow:auto">${esc(o.content)}</div></div>`).join('')}` : ''}
     <div class="section-label">Evidence (${evidence.length})</div>
     <div class="list">${evidence.map(e => `<div class="item"><span class="pill accent">${esc(label(e.evidence_type))}</span><div class="grow">${esc(e.summary || '')} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">Open link ↗</a>` : ''}</div><span class="small muted">${fmtTime(e.created_at)}</span></div>`).join('') || '<div class="small muted">No evidence yet.</div>'}</div>
     <button type="button" class="btn sm" id="addEv" style="margin-top:8px">+ Add evidence</button>
