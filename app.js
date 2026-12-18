@@ -643,6 +643,11 @@ function wireApprovalRows(el) {
       const a = await run(sb.from('gg_approvals').update({ status: to, decided_by_user: S.session.user.id, decided_at: new Date().toISOString(), decision_note: note || null }).eq('id', b.dataset.appr).select().single());
       if (to === 'approved' && a.related_type === 'purchase_order' && a.related_id) await run(sb.from('gg_purchase_orders').update({ status: 'approved' }).eq('id', a.related_id));
       if (to === 'approved' && a.related_type === 'supplier' && a.related_id) await run(sb.from('gg_suppliers').update({ status: 'active' }).eq('id', a.related_id));
+      if (a.related_type === 'task' && a.related_id) {
+        if (to === 'approved') await run(sb.from('gg_tasks').update({ status: 'verified' }).eq('id', a.related_id));
+        if (to === 'rejected') await run(sb.from('gg_tasks').update({ status: 'in_progress', blocked_reason: null }).eq('id', a.related_id));
+        if (to !== 'approved' && note) await sb.from('gg_task_evidence').insert({ task_id: a.related_id, evidence_type: 'note', summary: (to === 'rejected' ? 'CEO rejected: ' : 'CEO asked: ') + note });
+      }
       toast(label(to)); rerender();
     };
     if (to === 'approved') return decide();
