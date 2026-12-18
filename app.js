@@ -1,0 +1,1060 @@
+// GG Enterprises — CEO company dashboard
+// Data lives in Supabase (gg_ tables). Access rules are enforced by the database (RLS).
+const SUPABASE_URL = 'https://nnbfsrptiqfqaifmvyfh.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_GmfAU0c1bOUEkznAIHVifg_31kbV6I5'; // publishable key: safe in the browser
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const S = { session: null, appUser: null, core: null, bootedFor: undefined };
+
+/* ---------- small helpers ---------- */
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const inr = n => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(n || 0));
+const fmtDate = d => d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
+const fmtTime = d => d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—';
+const label = s => String(s || '').replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase());
+const initials = n => String(n || '?').split(/\s+/).filter(w => /^[\p{L}\p{N}]/u.test(w)).map(w => w[0]).slice(0, 2).join('').toUpperCase() || '?';
+const clean = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v === '' ? null : v]));
+const isCEO = () => S.appUser?.app_role === 'ceo';
+const isMgr = () => ['ceo', 'manager'].includes(S.appUser?.app_role);
+const isHR = () => ['ceo', 'hr'].includes(S.appUser?.app_role);
+const isPeopleAdmin = () => ['ceo', 'manager', 'hr'].includes(S.appUser?.app_role);
+const myId = () => S.appUser?.member_id;
+
+function toast(msg, kind = 'ok') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + (kind === 'err' ? 'err' : '');
+  t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), kind === 'err' ? 6000 : 3000);
+}
+async function run(q) {
+  const { data, error } = await q;
+  if (error) { toast(error.message, 'err'); throw error; }
+  return data;
+}
+
+const PILL = {
+  good: ['active', 'approved', 'verified', 'live', 'passed', 'received', 'completed', 'present', 'usable', 'quoted_supplier', 'hire'],
+  warn: ['pending', 'pending_approval', 'submitted', 'probation', 'paused', 'needs_info', 'waiting_input', 'on_hold', 'draft', 'attached', 'estimated_web', 'open'],
+  bad: ['blocked', 'failed', 'rejected', 'deactivated', 'cancelled', 'reject'],
+  info: ['in_progress', 'busy', 'sent', 'partially_received', 'accessible', 'planned', 'interpreted'],
+};
+function pill(s) {
+  const k = Object.keys(PILL).find(k => PILL[k].includes(s)) || '';
+  return `<span class="pill ${k}">${esc(label(s))}</span>`;
+}
+const DEPT_COLORS = ['#5b4bdb', '#e0742b', '#1f9d55', '#2a7de1', '#c0398a', '#0f9aa8', '#d4a017', '#7a5af8', '#e04b4b', '#3b8f6f', '#8a5a2b'];
+const deptColor = d => DEPT_COLORS[(S.core?.departments.findIndex(x => x.id === d?.id) ?? 0) % DEPT_COLORS.length];
+
+/* ---------- forms & modal ---------- */
+function field(f) {
+  const req = f.required ? 'required' : '';
+  let input;
+  if (f.type === 'select') {
+    input = `<select name="${f.name}" ${req}>${f.empty === false ? '' : `<option value="">${esc(f.empty || '—')}</option>`}${f.options.map(o => `<option value="${esc(o.value)}" ${String(o.value) === String(f.value ?? '') ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
+  } else if (f.type === 'textarea') {
+    input = `<textarea name="${f.name}" rows="${f.rows || 3}" placeholder="${esc(f.placeholder || '')}" ${req}>${esc(f.value || '')}</textarea>`;
+  } else {
+    input = `<input name="${f.name}" type="${f.type || 'text'}" value="${esc(f.value ?? '')}" placeholder="${esc(f.placeholder || '')}" ${f.step ? `step="${f.step}"` : ''} ${f.min != null ? `min="${f.min}"` : ''} ${req}>`;
+  }
+  return `<label class="field"><span>${esc(f.label)}${f.required ? ' *' : ''}</span>${input}${f.hint ? `<small>${esc(f.hint)}</small>` : ''}</label>`;
+}
+const fields = arr => arr.map(field).join('');
+const opts = (arr, key = 'name') => arr.map(x => ({ value: x.id, label: x[key] }));
+const choices = arr => arr.map(v => ({ value: v, label: label(v) }));
+
+function modal(title, body, { onSubmit, submitLabel = 'Save', wide = false } = {}) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-back';
+  wrap.innerHTML = `<div class="modal ${wide ? 'wide' : ''}"><div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" type="button" data-close>✕</button></div>
+    <form class="modal-body">${body}${onSubmit ? `<div class="modal-foot"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary">${esc(submitLabel)}</button></div>` : ''}</form></div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.addEventListener('click', e => { if (e.target === wrap || e.target.closest('[data-close]')) close(); });
+  const form = $('form', wrap);
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!onSubmit) return;
+    const btn = $('.modal-foot .btn.primary', form);
+    btn.disabled = true;
+    try { const ok = await onSubmit(clean(Object.fromEntries(new FormData(form))), form); if (ok !== false) close(); }
+    catch (err) { console.error(err); }
+    finally { btn.disabled = false; }
+  });
+  return { wrap, close, form };
+}
+function menu(btnLabel, items) {
+  const id = 'm' + Math.random().toString(36).slice(2, 8);
+  setTimeout(() => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    $('.menu-btn', el).onclick = e => { e.stopPropagation(); el.classList.toggle('open'); };
+    $$('.menu-list button', el).forEach((b, i) => b.onclick = () => { el.classList.remove('open'); items[i].run(); });
+    document.addEventListener('click', () => el.classList.remove('open'));
+  });
+  return `<div class="menu" id="${id}"><button type="button" class="btn primary menu-btn">${esc(btnLabel)} ▾</button><div class="menu-list">${items.map(i => `<button type="button">${esc(i.label)}</button>`).join('')}</div></div>`;
+}
+
+/* ---------- shared data ---------- */
+async function loadCore() {
+  const [departments, members, roles, seats] = await Promise.all([
+    run(sb.from('gg_departments').select('*').order('sort_order')),
+    run(sb.from('gg_members').select('*').order('full_name')),
+    run(sb.from('gg_roles').select('*').order('title')),
+    run(sb.from('gg_role_assignments').select('*').is('ended_at', null)),
+  ]);
+  const byId = a => Object.fromEntries(a.map(x => [x.id, x]));
+  S.core = { departments, members, roles, seats, dept: byId(departments), member: byId(members), role: byId(roles) };
+  return S.core;
+}
+const seatsOf = memberId => S.core.seats.filter(s => s.member_id === memberId).map(s => S.core.role[s.role_id]).filter(Boolean);
+const occupantsOf = roleId => S.core.seats.filter(s => s.role_id === roleId).map(s => S.core.member[s.member_id]).filter(Boolean);
+const deptOfMember = id => { const r = seatsOf(id)[0]; return r ? S.core.dept[r.department_id] : null; };
+const memberName = id => S.core.member[id]?.full_name || 'Unassigned';
+const deptName = id => S.core.dept[id]?.name || '—';
+const activeMembers = () => S.core.members.filter(m => m.status !== 'deactivated');
+
+function avatar(m, lg = false) {
+  return `<div class="avatar ${m?.member_type === 'ai_agent' ? 'ai' : 'human'} ${lg ? 'lg' : ''}">${m?.member_type === 'ai_agent' ? 'AI' : esc(initials(m?.full_name))}</div>`;
+}
+
+/* ---------- auth ---------- */
+function showLogin(msg) {
+  $('#app').innerHTML = `
+  <div class="login-wrap"><div class="card login">
+    <div class="brand"><div class="logo">GG</div><div><b>GG Enterprises</b><small>Company dashboard</small></div></div>
+    ${msg ? `<div class="notice info" style="margin-bottom:12px">${esc(msg)}</div>` : ''}
+    <form id="loginForm">
+      ${fields([{ name: 'email', label: 'Email', type: 'email', required: true }, { name: 'password', label: 'Password', type: 'password', hint: 'Leave empty to get a sign-in link by email instead' }])}
+      <button class="btn primary" style="width:100%;justify-content:center">Sign in</button>
+    </form>
+  </div></div>`;
+  $('#loginForm').onsubmit = async e => {
+    e.preventDefault();
+    const { email, password } = Object.fromEntries(new FormData(e.target));
+    if (password) {
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) toast(error.message, 'err');
+    } else {
+      const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false } });
+      if (error) toast(error.message, 'err'); else showLogin('Check your email for a sign-in link.');
+    }
+  };
+}
+function showNoAccess(email) {
+  $('#app').innerHTML = `<div class="login-wrap"><div class="card login">
+    <div class="brand"><div class="logo">GG</div><div><b>GG Enterprises</b><small>Company dashboard</small></div></div>
+    <p>You're signed in as <b>${esc(email)}</b>, but this login isn't part of GG Enterprises yet.</p>
+    <p class="muted">Ask the CEO to add you to the company.</p>
+    <button class="btn" id="out">Sign out</button></div></div>`;
+  $('#out').onclick = () => sb.auth.signOut();
+}
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  const uid = session?.user?.id || null;
+  if (S.bootedFor === uid) return;
+  S.bootedFor = uid;
+  S.session = session;
+  if (!session) return showLogin();
+  const { data: au } = await sb.from('gg_app_users').select('*').eq('user_id', uid).maybeSingle();
+  if (!au) return showNoAccess(session.user.email);
+  S.appUser = au;
+  showApp();
+}
+sb.auth.onAuthStateChange(() => setTimeout(boot, 0));
+
+/* ---------- shell & routing ---------- */
+const NAV = [
+  ['dashboard', '◧', 'Dashboard'], ['assistant', '✦', 'Assistant'], ['projects', '▤', 'Projects'], ['tasks', '☑', 'Tasks'],
+  ['approvals', '⚑', 'Approvals'], ['departments', '▦', 'Departments'], ['team', '☺', 'Team'], ['knowledge', '❖', 'Skills & Knowledge'],
+  ['purchase', '₹', 'Purchase'], ['hr', '♥', 'HR'],
+];
+function showApp() {
+  const me = S.appUser;
+  $('#app').innerHTML = `<div class="shell">
+    <aside class="side">
+      <div class="brand"><div class="logo">GG</div><div><b>GG Enterprises</b><small>Everyday Living, Better Designed</small></div></div>
+      <nav class="nav">${NAV.map(([r, i, t]) => `<a href="#/${r}" data-route="${r}"><span class="ic">${i}</span>${t}${r === 'approvals' ? '<span class="badge" id="apprBadge" hidden></span>' : ''}</a>`).join('')}</nav>
+      <div class="side-foot"><div class="avatar human" id="meAvatar">?</div><div><b id="meName">…</b><small>${me.app_role === 'ceo' ? 'CEO' : esc(label(me.app_role))}</small></div><button id="signOut">Sign out</button></div>
+    </aside>
+    <main id="main"></main></div>`;
+  $('#signOut').onclick = () => sb.auth.signOut();
+  window.onhashchange = route;
+  route();
+}
+async function refreshBadge() {
+  const { count } = await sb.from('gg_approvals').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+  const b = $('#apprBadge');
+  if (b) { b.hidden = !count; b.textContent = count || ''; }
+}
+const ROUTES = {};
+async function route() {
+  const [name, id] = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
+  const fn = ROUTES[name] || ROUTES.dashboard;
+  const navKey = { project: 'projects', department: 'departments', member: 'team' }[name] || name;
+  $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.route === navKey));
+  const main = $('#main');
+  main.innerHTML = '<div class="loading">Loading…</div>';
+  try {
+    await loadCore();
+    const me = S.core.member[myId()];
+    if (me) { $('#meName').textContent = me.full_name; $('#meAvatar').textContent = initials(me.full_name); }
+    main.innerHTML = '';
+    await fn(main, id);
+    refreshBadge();
+    window.scrollTo(0, 0);
+  } catch (e) {
+    console.error(e);
+    main.innerHTML = `<div class="card empty">Something went wrong: ${esc(e.message)}</div>`;
+  }
+}
+const rerender = () => route();
+const head = (title, crumb = '', actions = '') => `<div class="page-head"><div>${crumb ? `<div class="crumb">${crumb}</div>` : ''}<h1>${esc(title)}</h1></div><div class="spacer"></div>${actions}</div>`;
+
+/* ================= DASHBOARD ================= */
+ROUTES.dashboard = async el => {
+  const c = S.core;
+  const now = Date.now();
+  const weekAgo = new Date(now - 7 * 864e5).toISOString();
+  const month = new Date(); month.setDate(1);
+  const monthStart = month.toISOString().slice(0, 10);
+  const [approvals, tasks, costs, budgets, wf, products, probation] = await Promise.all([
+    run(sb.from('gg_approvals').select('*').eq('status', 'pending').order('created_at')),
+    run(sb.from('gg_tasks').select('id,title,status,department_id,assignee_member_id,due_at,blocked_reason,completed_at,priority')),
+    run(sb.from('gg_cost_entries').select('category,amount').gte('incurred_on', monthStart)),
+    run(sb.from('gg_budgets').select('category,amount').eq('month', monthStart)),
+    run(sb.from('gg_workflows').select('id,name').eq('name', 'New Product Launch').maybeSingle()),
+    run(sb.from('gg_products').select('current_step_id,status').in('status', ['planned', 'in_progress', 'blocked'])),
+    run(sb.from('gg_agent_probation').select('id').eq('status', 'in_progress')),
+  ]);
+  const steps = wf ? await run(sb.from('gg_workflow_steps').select('*').eq('workflow_id', wf.id).order('step_order')) : [];
+  const done = ['verified', 'approved', 'live', 'cancelled'];
+  const open = tasks.filter(t => !done.includes(t.status));
+  const inProgress = tasks.filter(t => t.status === 'in_progress').length;
+  const problems = tasks.filter(t => ['blocked', 'failed'].includes(t.status) || (t.due_at && new Date(t.due_at) < now && !done.includes(t.status)));
+  const doneWeek = tasks.filter(t => t.completed_at && t.completed_at >= weekAgo).length;
+  const spent = costs.reduce((s, x) => s + Number(x.amount), 0);
+  const budget = budgets.reduce((s, x) => s + Number(x.amount), 0);
+  const byCat = {};
+  costs.forEach(x => byCat[x.category] = (byCat[x.category] || 0) + Number(x.amount));
+  const humans = c.members.filter(m => m.member_type === 'human' && m.status !== 'deactivated').length;
+  const agents = c.members.filter(m => m.member_type === 'ai_agent' && m.status !== 'deactivated').length;
+  const openSeats = c.roles.filter(r => r.status !== 'deactivated' && !occupantsOf(r.id).length).length;
+  const me = c.member[myId()];
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+
+  const stepCounts = steps.map(s => ({ s, n: products.filter(p => p.current_step_id === s.id).length }));
+  const maxStep = Math.max(1, ...stepCounts.map(x => x.n));
+  const bottleneck = stepCounts.reduce((a, b) => (b.n > (a?.n || 0) ? b : a), null);
+
+  el.innerHTML = `
+  ${head(`${greet}, ${me?.full_name || 'CEO'}`, new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' }), `<a class="btn" href="#/projects">+ New project</a>`)}
+  <div class="stack">
+    ${assistantBar()}
+    <div class="grid g4">
+      <div class="card stat ${approvals.length ? 'urgent' : ''}" onclick="location.hash='#/approvals'"><div class="ico" style="background:var(--warn-soft)">⚑</div><div><div class="num">${approvals.length}</div><div class="muted">Decisions waiting for you</div></div></div>
+      <div class="card stat" onclick="location.hash='#/tasks'"><div class="ico" style="background:var(--info-soft)">▶</div><div><div class="num">${inProgress}</div><div class="muted">Tasks in progress · ${open.length} open</div></div></div>
+      <div class="card stat" onclick="location.hash='#/tasks'"><div class="ico" style="background:var(--bad-soft)">!</div><div><div class="num">${problems.length}</div><div class="muted">Blocked, failed or late</div></div></div>
+      <div class="card stat" onclick="location.hash='#/tasks'"><div class="ico" style="background:var(--good-soft)">✓</div><div><div class="num">${doneWeek}</div><div class="muted">Verified in the last 7 days</div></div></div>
+    </div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="card-head"><h2>Decision inbox</h2><div class="spacer"></div><a href="#/approvals" class="small">View all →</a></div>
+        <div class="list">${approvals.length ? approvals.slice(0, 5).map(approvalRow).join('') : '<div class="empty">Nothing waiting for your decision.</div>'}</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Needs attention</h2><div class="spacer"></div><a href="#/tasks" class="small">All tasks →</a></div>
+        <div class="list">${problems.length ? problems.slice(0, 6).map(t => `
+          <div class="item clickable" data-task="${t.id}"><span class="dot ${t.status === 'failed' ? 'bad' : 'warn'}"></span>
+            <div class="grow"><div class="title">${esc(t.title)}</div><div class="small muted">${esc(deptName(t.department_id))} · ${esc(memberName(t.assignee_member_id))}${t.blocked_reason ? ` · ${esc(t.blocked_reason)}` : ''}${t.due_at && new Date(t.due_at) < now ? ` · due ${fmtDate(t.due_at)}` : ''}</div></div>${pill(t.status)}</div>`).join('') : '<div class="empty">No blocked, failed or late work. 👍</div>'}</div>
+      </div>
+    </div>
+    <div class="grid g3">
+      <div class="card span2">
+        <div class="card-head"><h2>Product pipeline</h2><span class="muted small">${esc(wf?.name || '')}</span><div class="spacer"></div>${bottleneck?.n ? `<span class="pill warn">Bottleneck: ${esc(bottleneck.s.name)}</span>` : ''}</div>
+        ${products.length ? `<div class="pipe">${stepCounts.map(({ s, n }) => `<div class="pipe-row"><span>${s.step_order}. ${esc(s.name)}</span><div class="bar ${bottleneck && s.id === bottleneck.s.id ? 'warn' : ''}"><i style="width:${(n / maxStep) * 100}%"></i></div><b>${n}</b></div>`).join('')}</div>`
+          : `<div class="empty">No products in the pipeline yet. <a href="#/projects">Create a project</a> and add products to see where work is piling up.</div>`}
+      </div>
+      <div class="stack">
+        <div class="card">
+          <div class="card-head"><h2>Money this month</h2></div>
+          <div class="stat" style="cursor:default"><div><div class="num">${inr(spent)}</div><div class="muted">${budget ? `of ${inr(budget)} budget` : 'No budget set for this month'}</div></div></div>
+          ${budget ? `<div class="bar ${spent > budget ? 'warn' : ''}" style="margin-top:10px"><i style="width:${Math.min(100, (spent / budget) * 100)}%"></i></div>` : ''}
+          <div class="small muted" style="margin-top:10px">${Object.keys(byCat).length ? Object.entries(byCat).map(([k, v]) => `${label(k)}: ${inr(v)}`).join(' · ') : 'No costs recorded yet.'}</div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>People</h2><div class="spacer"></div><a href="#/team" class="small">Team →</a></div>
+          <div class="row"><span class="pill">${humans} humans</span><span class="pill accent">${agents} AI agents</span><span class="pill warn">${openSeats} open seats</span><span class="pill info">${probation.length} on probation</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Departments</h2><div class="spacer"></div><a href="#/departments" class="small">Manage →</a></div>
+      ${deptGroups(tasks)}
+    </div>
+  </div>`;
+  wireAssistantBar(el);
+  wireApprovalRows(el);
+  $$('[data-task]', el).forEach(n => n.onclick = () => openTask(n.dataset.task));
+  $$('[data-dept]', el).forEach(n => n.onclick = () => location.hash = '#/department/' + n.dataset.dept);
+};
+
+function deptGroups(tasks = []) {
+  const groups = [['product_pipeline', 'Product pipeline'], ['growth', 'Growth'], ['people', 'People'], ['other', 'Other']];
+  return groups.map(([g, t]) => {
+    const ds = S.core.departments.filter(d => d.group_name === g);
+    if (!ds.length) return '';
+    return `<div class="group-title">${t}</div><div class="dept-grid" style="margin-bottom:14px">${ds.map(d => {
+      const people = S.core.roles.filter(r => r.department_id === d.id).flatMap(r => occupantsOf(r.id));
+      const openT = tasks.filter(x => x.department_id === d.id && !['verified', 'approved', 'live', 'cancelled'].includes(x.status)).length;
+      const mgr = d.manager_member_id ? memberName(d.manager_member_id) : null;
+      return `<div class="card dept" data-dept="${d.id}"><div class="badge" style="background:${deptColor(d)}1a;color:${deptColor(d)}">${esc(initials(d.name))}</div>
+        <div class="row" style="justify-content:space-between"><h3>${esc(d.name)}</h3>${d.status !== 'active' ? pill(d.status) : ''}</div>
+        <div class="small muted">${mgr ? 'Manager: ' + esc(mgr) : 'Manager seat open'}</div>
+        <div class="meta"><span>👥 ${people.length}</span><span>☑ ${openT} open</span></div></div>`;
+    }).join('')}</div>`;
+  }).join('');
+}
+
+/* ---------- Executive Assistant bar ---------- */
+function assistantBar() {
+  return `<div class="card assistant">
+    <div class="assistant-head"><div class="ai-dot"></div><div><b>Executive AI Assistant</b><small>Tell it what you need, in Tamil, English or a mix</small></div></div>
+    <form id="ask"><textarea name="text" rows="2" placeholder="e.g. Diwali-ku munnadi 50 kitchen products listing ready pannu, Amazon-la upload pannanum" required></textarea>
+      <div class="ask-row"><select name="lang"><option value="en-IN">English / Tanglish</option><option value="ta-IN">தமிழ்</option></select>
+      <button type="button" class="btn ghost" id="mic">🎤 Speak</button><div style="flex:1"></div><button class="btn primary">Send instruction</button></div></form>
+    <p class="small muted" style="margin:10px 0 0">The AI planner isn't connected yet. Your exact words are saved and wait on the Assistant page.</p>
+  </div>`;
+}
+function wireAssistantBar(el) {
+  const form = $('#ask', el);
+  if (!form) return;
+  let mode = 'text';
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    await run(sb.from('gg_instructions').insert({ raw_text: f.text.trim(), input_mode: mode, language: f.lang === 'ta-IN' ? 'tamil' : 'mixed' }));
+    toast('Instruction saved for the assistant');
+    form.reset(); mode = 'text';
+  };
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const mic = $('#mic', el);
+  if (!Rec) { mic.hidden = true; return; }
+  let rec = null;
+  mic.onclick = () => {
+    if (rec) { rec.stop(); return; }
+    rec = new Rec();
+    rec.lang = form.lang.value;
+    rec.interimResults = true;
+    const base = form.text.value ? form.text.value + ' ' : '';
+    rec.onresult = ev => { form.text.value = base + [...ev.results].map(r => r[0].transcript).join(' '); mode = 'voice'; };
+    rec.onend = () => { rec = null; mic.classList.remove('mic-on'); mic.textContent = '🎤 Speak'; };
+    rec.onerror = ev => toast('Voice input: ' + ev.error, 'err');
+    rec.start();
+    mic.classList.add('mic-on'); mic.textContent = '■ Stop';
+  };
+}
+
+/* ================= ASSISTANT ================= */
+ROUTES.assistant = async el => {
+  const list = isCEO() ? await run(sb.from('gg_instructions').select('*').order('created_at', { ascending: false }).limit(100)) : [];
+  const projects = isCEO() ? await run(sb.from('gg_projects').select('id,name,instruction_id').not('instruction_id', 'is', null)) : [];
+  el.innerHTML = `${head('Executive AI Assistant')}
+  <div class="stack">${isCEO() ? assistantBar() : ''}
+    <div class="card"><div class="card-head"><h2>Your instructions</h2><span class="muted small">Exact words kept, linked to the work they became</span></div>
+    <div class="list">${list.length ? list.map(i => {
+      const p = projects.find(p => p.instruction_id === i.id);
+      return `<div class="item"><div class="grow"><div class="title">“${esc(i.raw_text)}”</div>
+        <div class="small muted">${fmtTime(i.created_at)} · ${esc(label(i.input_mode))} · ${esc(label(i.language))}${p ? ` · became project <a href="#/project/${p.id}">${esc(p.name)}</a>` : ''}</div></div>
+        ${pill(i.status)}${!p ? `<button class="btn sm" data-proj="${i.id}">Turn into project</button>` : ''}</div>`;
+    }).join('') : '<div class="empty">No instructions yet.</div>'}</div></div></div>`;
+  wireAssistantBar(el);
+  const f = $('#ask', el); if (f) f.addEventListener('submit', () => setTimeout(rerender, 400));
+  $$('[data-proj]', el).forEach(b => b.onclick = () => newProject(list.find(i => i.id === b.dataset.proj)));
+};
+
+/* ================= PROJECTS ================= */
+async function newProject(instruction) {
+  const wfs = await run(sb.from('gg_workflows').select('id,name').eq('status', 'active'));
+  modal('New project', fields([
+    { name: 'name', label: 'Project name', required: true, placeholder: 'e.g. Diwali 500 products', value: instruction ? instruction.raw_text.slice(0, 60) : '' },
+    { name: 'description', label: 'Description', type: 'textarea', value: instruction?.raw_text || '' },
+    { name: 'workflow_id', label: 'Workflow', type: 'select', options: opts(wfs), value: wfs[0]?.id, empty: 'No workflow (manual tasks)' },
+    { name: 'due_date', label: 'Due date', type: 'date' },
+    { name: 'priority', label: 'Priority', type: 'select', options: choices(['low', 'medium', 'high', 'urgent']), value: 'medium', empty: false },
+    { name: 'batch_size', label: 'Batch size', type: 'number', value: 50, min: 1, hint: 'Products move through the pipeline in batches of this size' },
+  ]), {
+    submitLabel: 'Create project', onSubmit: async v => {
+      const p = await run(sb.from('gg_projects').insert({ ...v, batch_size: Number(v.batch_size || 50), owner_member_id: myId(), instruction_id: instruction?.id || null, status: 'active' }).select().single());
+      if (instruction) await sb.from('gg_instructions').update({ status: 'in_progress' }).eq('id', instruction.id);
+      toast('Project created');
+      location.hash = '#/project/' + p.id;
+    }
+  });
+}
+ROUTES.projects = async el => {
+  const [projects, products] = await Promise.all([
+    run(sb.from('gg_projects').select('*').order('created_at', { ascending: false })),
+    run(sb.from('gg_products').select('project_id,status')),
+  ]);
+  el.innerHTML = `${head('Projects', '', isMgr() ? '<button class="btn primary" id="newP">+ New project</button>' : '')}
+  <div class="card"><div class="table-wrap"><table><thead><tr><th>Project</th><th>Status</th><th>Priority</th><th>Products</th><th>Live</th><th>Due</th></tr></thead><tbody>
+  ${projects.length ? projects.map(p => {
+    const ps = products.filter(x => x.project_id === p.id);
+    return `<tr class="clickable" data-p="${p.id}"><td><b>${esc(p.name)}</b></td><td>${pill(p.status)}</td><td>${esc(label(p.priority))}</td><td>${ps.length}</td><td>${ps.filter(x => x.status === 'live').length}</td><td>${fmtDate(p.due_date)}</td></tr>`;
+  }).join('') : '<tr><td colspan="6" class="empty">No projects yet. Start with a pilot: 50 real products through Catalogue → SEO → Upload.</td></tr>'}
+  </tbody></table></div></div>`;
+  const b = $('#newP', el); if (b) b.onclick = () => newProject();
+  $$('[data-p]', el).forEach(r => r.onclick = () => location.hash = '#/project/' + r.dataset.p);
+};
+ROUTES.project = async (el, id) => {
+  const p = await run(sb.from('gg_projects').select('*').eq('id', id).single());
+  const [products, steps, tasks] = await Promise.all([
+    run(sb.from('gg_products').select('*').eq('project_id', id).order('batch_no').order('name')),
+    p.workflow_id ? run(sb.from('gg_workflow_steps').select('*').eq('workflow_id', p.workflow_id).order('step_order')) : [],
+    run(sb.from('gg_tasks').select('*').eq('project_id', id).order('created_at')),
+  ]);
+  const stepName = sid => steps.find(s => s.id === sid)?.name || 'Not started';
+  el.innerHTML = `${head(p.name, '<a href="#/projects">Projects</a> /', isMgr() ? `<button class="btn" id="addTask">+ Task</button><button class="btn primary" id="addProd">+ Add products</button>` : '')}
+  <div class="stack">
+    <div class="card"><dl class="kv"><dt>Status</dt><dd>${pill(p.status)}</dd><dt>Priority</dt><dd>${esc(label(p.priority))}</dd><dt>Due</dt><dd>${fmtDate(p.due_date)}</dd><dt>Batch size</dt><dd>${p.batch_size}</dd>${p.description ? `<dt>Description</dt><dd>${esc(p.description)}</dd>` : ''}</dl></div>
+    ${steps.length ? `<div class="card"><div class="card-head"><h2>Where the products are</h2></div><div class="pipe">${steps.map(s => {
+      const n = products.filter(x => x.current_step_id === s.id).length;
+      return `<div class="pipe-row"><span>${s.step_order}. ${esc(s.name)}${s.is_optional ? ' <span class="muted small">(optional)</span>' : ''}</span><div class="bar"><i style="width:${products.length ? (n / products.length) * 100 : 0}%"></i></div><b>${n}</b></div>`;
+    }).join('')}</div></div>` : ''}
+    <div class="card"><div class="card-head"><h2>Products (${products.length})</h2></div><div class="table-wrap"><table><thead><tr><th>Product</th><th>SKU</th><th>Batch</th><th>Current step</th><th>Status</th><th></th></tr></thead><tbody>
+    ${products.length ? products.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${esc(x.sku || '—')}</td><td>${x.batch_no}</td><td>${esc(stepName(x.current_step_id))}</td><td>${pill(x.status)}</td>
+      <td>${isMgr() && steps.length && x.status !== 'live' ? `<button class="btn sm" data-next="${x.id}">Next step →</button>` : ''}</td></tr>`).join('') : '<tr><td colspan="6" class="empty">No products yet.</td></tr>'}
+    </tbody></table></div></div>
+    <div class="card"><div class="card-head"><h2>Tasks (${tasks.length})</h2></div><div class="list">${tasks.length ? tasks.map(taskRow).join('') : '<div class="empty">No tasks yet.</div>'}</div></div>
+  </div>`;
+  const ap = $('#addProd', el);
+  if (ap) ap.onclick = () => modal('Add products', fields([
+    { name: 'names', label: 'Products, one per line', type: 'textarea', rows: 8, required: true, placeholder: 'Steel water bottle 1L | SKU-001\nCotton kitchen towel set | SKU-002', hint: 'Optional SKU after a | sign. Products are split into batches automatically.' },
+  ]), {
+    submitLabel: 'Add', onSubmit: async v => {
+      const lines = v.names.split('\n').map(s => s.trim()).filter(Boolean);
+      const start = products.length;
+      const rows = lines.map((l, i) => { const [name, sku] = l.split('|').map(s => s.trim()); return { project_id: id, name, sku: sku || null, batch_no: Math.floor((start + i) / p.batch_size) + 1, current_step_id: steps[0]?.id || null, status: 'planned' }; });
+      await run(sb.from('gg_products').insert(rows));
+      toast(`${rows.length} products added`); rerender();
+    }
+  });
+  const at = $('#addTask', el); if (at) at.onclick = () => newTask({ project_id: id });
+  $$('[data-next]', el).forEach(b => b.onclick = async () => {
+    const x = products.find(q => q.id === b.dataset.next);
+    const i = steps.findIndex(s => s.id === x.current_step_id);
+    const next = steps[i + 1];
+    await run(sb.from('gg_products').update(next ? { current_step_id: next.id, status: 'in_progress' } : { status: 'live' }).eq('id', x.id));
+    toast(next ? `Moved to ${next.name}` : 'Marked live'); rerender();
+  });
+  $$('[data-task]', el).forEach(n => n.onclick = () => openTask(n.dataset.task));
+};
+
+/* ================= TASKS ================= */
+function taskRow(t) {
+  return `<div class="item clickable" data-task="${t.id}"><div class="grow"><div class="title">${esc(t.title)}</div>
+    <div class="small muted">${esc(deptName(t.department_id))} · ${esc(memberName(t.assignee_member_id))}${t.due_at ? ' · due ' + fmtDate(t.due_at) : ''}</div></div>${pill(t.status)}</div>`;
+}
+function newTask(preset = {}) {
+  modal('New task', fields([
+    { name: 'title', label: 'Title', required: true },
+    { name: 'objective', label: 'Objective', type: 'textarea', rows: 2 },
+    { name: 'acceptance_criteria', label: 'Acceptance criteria', type: 'textarea', rows: 2, hint: 'How we will know it is done right' },
+    { name: 'department_id', label: 'Department', type: 'select', options: opts(S.core.departments), value: preset.department_id },
+    { name: 'assignee_member_id', label: 'Assign to', type: 'select', options: activeMembers().map(m => ({ value: m.id, label: `${m.full_name}${m.member_type === 'ai_agent' ? ' (AI)' : ''}` })), empty: 'Unassigned' },
+    { name: 'assignment_reason', label: 'Why this person or agent', placeholder: 'e.g. has the skill, low workload' },
+    { name: 'priority', label: 'Priority', type: 'select', options: choices(['low', 'medium', 'high', 'urgent']), value: 'medium', empty: false },
+    { name: 'risk_level', label: 'Risk', type: 'select', options: choices(['low', 'medium', 'high']), value: 'low', empty: false },
+    { name: 'due_at', label: 'Due', type: 'date' },
+  ]), {
+    submitLabel: 'Create task', onSubmit: async v => {
+      await run(sb.from('gg_tasks').insert({ ...v, ...preset, assigned_by_member_id: myId() }));
+      if (v.assignee_member_id && v.assignee_member_id !== myId()) {
+        await sb.from('gg_notifications').insert({ recipient_member_id: v.assignee_member_id, kind: 'task_assigned', title: 'New task: ' + v.title, link_type: 'task' });
+      }
+      toast('Task created'); rerender();
+    }
+  });
+}
+ROUTES.tasks = async el => {
+  const tasks = await run(sb.from('gg_tasks').select('*').order('created_at', { ascending: false }));
+  const cols = [['planned', 'Planned'], ['in_progress', 'In progress'], ['submitted', 'Submitted'], ['done', 'Verified / Live'], ['problem', 'Blocked / Failed']];
+  const bucket = t => ['verified', 'approved', 'live'].includes(t.status) ? 'done' : ['blocked', 'failed'].includes(t.status) ? 'problem' : t.status;
+  const fDept = sessionStorage.getItem('ggTaskDept') || '';
+  const fMine = sessionStorage.getItem('ggTaskMine') === '1';
+  const shown = tasks.filter(t => t.status !== 'cancelled' && (!fDept || t.department_id === fDept) && (!fMine || t.assignee_member_id === myId()));
+  el.innerHTML = `${head('Tasks', '', `<select id="fDept" style="width:auto"><option value="">All departments</option>${S.core.departments.map(d => `<option value="${d.id}" ${d.id === fDept ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+    <label class="row small"><input type="checkbox" id="fMine" style="width:auto" ${fMine ? 'checked' : ''}> Only mine</label>${isMgr() ? '<button class="btn primary" id="newT">+ New task</button>' : ''}`)}
+  <div class="board">${cols.map(([k, t]) => {
+    const ts = shown.filter(x => bucket(x) === k);
+    return `<div class="col"><h4>${t}<span>${ts.length}</span></h4>${ts.map(x => `<div class="tcard" data-task="${x.id}"><div class="title">${esc(x.title)}</div>
+      <div class="meta">${pill(x.status)}${x.priority === 'urgent' || x.priority === 'high' ? `<span class="pill bad">${esc(label(x.priority))}</span>` : ''}<span>${esc(deptName(x.department_id))}</span></div>
+      <div class="meta" style="margin-top:6px">👤 ${esc(memberName(x.assignee_member_id))}${x.due_at ? ` · ${fmtDate(x.due_at)}` : ''}</div></div>`).join('') || '<div class="small muted" style="padding:6px">Nothing here</div>'}</div>`;
+  }).join('')}</div>`;
+  $('#fDept', el).onchange = e => { sessionStorage.setItem('ggTaskDept', e.target.value); rerender(); };
+  $('#fMine', el).onchange = e => { sessionStorage.setItem('ggTaskMine', e.target.checked ? '1' : ''); rerender(); };
+  const nt = $('#newT', el); if (nt) nt.onclick = () => newTask();
+  $$('[data-task]', el).forEach(n => n.onclick = () => openTask(n.dataset.task));
+};
+
+async function openTask(id) {
+  const [t, evidence, history, declines] = await Promise.all([
+    run(sb.from('gg_tasks').select('*').eq('id', id).single()),
+    run(sb.from('gg_task_evidence').select('*').eq('task_id', id).order('created_at')),
+    run(sb.from('gg_task_status_history').select('*').eq('task_id', id).order('created_at')),
+    run(sb.from('gg_task_declines').select('*').eq('task_id', id).order('created_at')),
+  ]);
+  const mine = t.assignee_member_id && t.assignee_member_id === myId();
+  const canWork = mine || isMgr();
+  const actions = [];
+  const st = t.status;
+  if (canWork && st === 'planned') actions.push(['in_progress', 'Start', 'primary']);
+  if (canWork && st === 'in_progress') actions.push(['submitted', 'Submit for review', 'primary']);
+  if (isMgr() && st === 'submitted') { actions.push(['verified', 'Verify', 'good']); actions.push(['in_progress', 'Send back', '']); }
+  if (isMgr() && st === 'verified') actions.push(['approved', 'Approve', 'good']);
+  if (isMgr() && st === 'approved') actions.push(['live', 'Mark live', 'good']);
+  if (canWork && st === 'blocked') actions.push(['in_progress', 'Unblock', 'primary']);
+  if (canWork && ['planned', 'in_progress', 'submitted'].includes(st)) actions.push(['blocked', 'Blocked', 'bad']);
+  if (isMgr() && !['live', 'cancelled', 'failed'].includes(st)) actions.push(['failed', 'Failed', 'bad']);
+  const needsEvidence = s => ['verified', 'approved', 'live'].includes(s) && !evidence.length;
+
+  const m = modal(t.title, `
+    <div class="row" style="margin-bottom:12px">${pill(t.status)}<span class="pill">${esc(label(t.priority))} priority</span><span class="pill">${esc(label(t.risk_level))} risk</span></div>
+    <dl class="kv">
+      <dt>Department</dt><dd>${esc(deptName(t.department_id))}</dd>
+      <dt>Assigned to</dt><dd>${esc(memberName(t.assignee_member_id))}${t.assignment_reason ? ` <span class="muted small">— ${esc(t.assignment_reason)}</span>` : ''}</dd>
+      <dt>Due</dt><dd>${fmtDate(t.due_at)}</dd>
+      ${t.objective ? `<dt>Objective</dt><dd>${esc(t.objective)}</dd>` : ''}
+      ${t.deliverables ? `<dt>Deliverables</dt><dd>${esc(t.deliverables)}</dd>` : ''}
+      ${t.acceptance_criteria ? `<dt>Acceptance</dt><dd>${esc(t.acceptance_criteria)}</dd>` : ''}
+      ${t.blocked_reason ? `<dt>Blocked because</dt><dd>${esc(t.blocked_reason)}</dd>` : ''}
+    </dl>
+    <div class="row">${actions.map(([s, l, k]) => `<button type="button" class="btn sm ${k}" data-to="${s}" ${needsEvidence(s) ? 'disabled title="Add evidence first"' : ''}>${esc(l)}</button>`).join('')}
+      ${mine && !['verified', 'approved', 'live'].includes(st) ? '<button type="button" class="btn sm bad" id="decline">Decline task</button>' : ''}
+      ${isMgr() ? '<button type="button" class="btn sm" id="reassign">Reassign</button>' : ''}</div>
+    ${actions.some(([s]) => needsEvidence(s)) ? '<p class="small muted">Verifying needs evidence: an output file, a check result or a live link.</p>' : ''}
+    <div class="section-label">Evidence (${evidence.length})</div>
+    <div class="list">${evidence.map(e => `<div class="item"><span class="pill accent">${esc(label(e.evidence_type))}</span><div class="grow">${esc(e.summary || '')} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">Open link ↗</a>` : ''}</div><span class="small muted">${fmtTime(e.created_at)}</span></div>`).join('') || '<div class="small muted">No evidence yet.</div>'}</div>
+    <button type="button" class="btn sm" id="addEv" style="margin-top:8px">+ Add evidence</button>
+    ${declines.length ? `<div class="section-label">Declines</div>${declines.map(d => `<div class="small">${esc(memberName(d.member_id))}: ${esc(d.reason || 'no reason given')} · ${fmtTime(d.created_at)}</div>`).join('')}` : ''}
+    <div class="section-label">History</div>
+    ${history.map(h => `<div class="small muted">${fmtTime(h.created_at)} · ${h.from_status ? esc(label(h.from_status)) + ' → ' : ''}<b>${esc(label(h.to_status))}</b></div>`).join('')}
+  `, { wide: true });
+
+  const done = () => { m.close(); rerender(); };
+  $$('[data-to]', m.wrap).forEach(b => b.onclick = async () => {
+    const to = b.dataset.to;
+    if (to === 'blocked') {
+      modal('Why is it blocked?', fields([{ name: 'reason', label: 'Reason', type: 'textarea', required: true }]), {
+        onSubmit: async v => { await run(sb.from('gg_tasks').update({ status: 'blocked', blocked_reason: v.reason }).eq('id', id)); toast('Marked blocked'); done(); }
+      });
+      return;
+    }
+    await run(sb.from('gg_tasks').update({ status: to, ...(to === 'in_progress' ? { blocked_reason: null } : {}) }).eq('id', id));
+    toast('Status: ' + label(to)); done();
+  });
+  $('#addEv', m.wrap).onclick = () => modal('Add evidence', fields([
+    { name: 'evidence_type', label: 'Type', type: 'select', options: choices(['output_file', 'check_result', 'live_link', 'note']), value: 'output_file', empty: false },
+    { name: 'url', label: 'Link', type: 'url', placeholder: 'https://…' },
+    { name: 'summary', label: 'Summary', type: 'textarea', required: true },
+  ]), { onSubmit: async v => { await run(sb.from('gg_task_evidence').insert({ ...v, task_id: id })); toast('Evidence added'); m.close(); openTask(id); } });
+  const dc = $('#decline', m.wrap);
+  if (dc) dc.onclick = () => modal('Decline this task', fields([{ name: 'reason', label: 'Reason', type: 'textarea', required: true, hint: 'Your manager and the Executive Assistant will be notified' }]), {
+    submitLabel: 'Decline', onSubmit: async v => { await run(sb.from('gg_task_declines').insert({ task_id: id, member_id: myId(), reason: v.reason })); toast('Declined. Your manager has been notified.'); done(); }
+  });
+  const ra = $('#reassign', m.wrap);
+  if (ra) ra.onclick = () => modal('Reassign task', fields([
+    { name: 'assignee_member_id', label: 'Assign to', type: 'select', options: activeMembers().map(x => ({ value: x.id, label: x.full_name })), value: t.assignee_member_id, required: true },
+    { name: 'assignment_reason', label: 'Why', value: t.assignment_reason },
+  ]), { onSubmit: async v => { await run(sb.from('gg_tasks').update(v).eq('id', id)); toast('Reassigned'); done(); } });
+}
+
+/* ================= APPROVALS ================= */
+function approvalRow(a) {
+  return `<div class="item"><div class="grow"><div class="title">${esc(a.title)}</div>
+    <div class="small muted">${esc(label(a.approval_type))}${a.amount != null ? ' · <b>' + inr(a.amount) + '</b>' : ''} · from ${esc(memberName(a.requested_by_member_id))} · ${fmtTime(a.created_at)}${a.details?.note ? ' · ' + esc(a.details.note) : ''}</div></div>
+    ${a.status === 'pending' && (isCEO() || (a.approver_level === 'manager' && isMgr())) ? `<button class="btn sm good" data-appr="${a.id}" data-to="approved">Approve</button><button class="btn sm" data-appr="${a.id}" data-to="needs_info">Ask why</button><button class="btn sm bad" data-appr="${a.id}" data-to="rejected">Reject</button>` : pill(a.status)}</div>`;
+}
+function wireApprovalRows(el) {
+  $$('[data-appr]', el).forEach(b => b.onclick = () => {
+    const to = b.dataset.to;
+    const decide = async note => {
+      const a = await run(sb.from('gg_approvals').update({ status: to, decided_by_user: S.session.user.id, decided_at: new Date().toISOString(), decision_note: note || null }).eq('id', b.dataset.appr).select().single());
+      if (to === 'approved' && a.related_type === 'purchase_order' && a.related_id) await run(sb.from('gg_purchase_orders').update({ status: 'approved' }).eq('id', a.related_id));
+      if (to === 'approved' && a.related_type === 'supplier' && a.related_id) await run(sb.from('gg_suppliers').update({ status: 'active' }).eq('id', a.related_id));
+      toast(label(to)); rerender();
+    };
+    if (to === 'approved') return decide();
+    modal(to === 'rejected' ? 'Reject' : 'Ask for more information', fields([{ name: 'note', label: to === 'rejected' ? 'Reason' : 'Your question', type: 'textarea', required: true }]), { onSubmit: v => decide(v.note) });
+  });
+}
+ROUTES.approvals = async el => {
+  const tab = sessionStorage.getItem('ggApprTab') || 'pending';
+  let q = sb.from('gg_approvals').select('*').order('created_at', { ascending: false }).limit(200);
+  if (tab === 'pending') q = q.in('status', ['pending', 'needs_info']);
+  const list = await run(q);
+  el.innerHTML = `${head('Approvals', '', isMgr() ? '<button class="btn primary" id="newA">+ Request approval</button>' : '')}
+  <div class="tabs" style="margin-bottom:14px"><button data-tab="pending" class="${tab === 'pending' ? 'on' : ''}">Waiting</button><button data-tab="all" class="${tab === 'all' ? 'on' : ''}">All</button></div>
+  <div class="card"><div class="list">${list.length ? list.map(approvalRow).join('') : '<div class="empty">Nothing here.</div>'}</div></div>`;
+  $$('[data-tab]', el).forEach(b => b.onclick = () => { sessionStorage.setItem('ggApprTab', b.dataset.tab); rerender(); });
+  wireApprovalRows(el);
+  const n = $('#newA', el);
+  if (n) n.onclick = () => modal('Request approval', fields([
+    { name: 'title', label: 'What needs approval', required: true },
+    { name: 'approval_type', label: 'Type', type: 'select', options: choices(['spend', 'publish', 'price_change', 'delete_listing', 'new_agent', 'new_role', 'new_department', 'advance_payment', 'ad_budget', 'plan', 'other']), value: 'spend', empty: false },
+    { name: 'amount', label: 'Amount (₹)', type: 'number', step: '0.01' },
+    { name: 'approver_level', label: 'Who decides', type: 'select', options: [{ value: 'ceo', label: 'CEO' }, { value: 'manager', label: 'Department manager' }], value: 'ceo', empty: false },
+    { name: 'note', label: 'Details', type: 'textarea' },
+  ]), {
+    submitLabel: 'Send for approval', onSubmit: async v => {
+      await run(sb.from('gg_approvals').insert({ title: v.title, approval_type: v.approval_type, amount: v.amount, approver_level: v.approver_level, details: { note: v.note }, requested_by_member_id: myId() }));
+      toast('Sent for approval'); rerender();
+    }
+  });
+};
+
+/* ================= DEPARTMENTS ================= */
+ROUTES.departments = async el => {
+  const tasks = await run(sb.from('gg_tasks').select('department_id,status'));
+  el.innerHTML = `${head('Departments', '', isCEO() ? '<button class="btn primary" id="newD">+ Add department</button>' : '')}
+  <div class="card"><div class="row" style="margin-bottom:14px"><div class="ai-dot" style="width:26px;height:26px"></div><div><b>Office of the CEO</b> <span class="muted small">· CEO and the Executive AI Assistant</span></div><div style="flex:1"></div><a class="btn sm" href="#/department/${S.core.departments.find(d => d.group_name === 'executive')?.id}">Open</a></div>${deptGroups(tasks)}</div>`;
+  $$('[data-dept]', el).forEach(n => n.onclick = () => location.hash = '#/department/' + n.dataset.dept);
+  const nd = $('#newD', el);
+  if (nd) nd.onclick = () => modal('Add department', fields([
+    { name: 'name', label: 'Name', required: true },
+    { name: 'group_name', label: 'Group', type: 'select', options: choices(['product_pipeline', 'growth', 'people', 'other']), value: 'other', empty: false },
+    { name: 'description', label: 'What it does', type: 'textarea' },
+  ]) + '<p class="small muted">A manager seat is created automatically. Add more seats on the department page.</p>', {
+    submitLabel: 'Create', onSubmit: async v => {
+      const d = await run(sb.from('gg_departments').insert({ ...v, sort_order: 500 }).select().single());
+      const ceoRole = S.core.roles.find(r => r.title === 'CEO');
+      await run(sb.from('gg_roles').insert({ department_id: d.id, title: d.name + ' Manager', is_manager: true, status: 'open', reports_to_role_id: ceoRole?.id }));
+      toast('Department created'); location.hash = '#/department/' + d.id;
+    }
+  });
+};
+ROUTES.department = async (el, id) => {
+  const d = S.core.dept[id];
+  if (!d) { el.innerHTML = '<div class="card empty">Department not found.</div>'; return; }
+  const [kpis, tasks, kpiVals] = await Promise.all([
+    run(sb.from('gg_kpis').select('*').eq('department_id', id).order('name')),
+    run(sb.from('gg_tasks').select('*').eq('department_id', id).order('created_at', { ascending: false }).limit(50)),
+    run(sb.from('gg_kpi_values').select('*').order('period_start', { ascending: false })),
+  ]);
+  const roles = S.core.roles.filter(r => r.department_id === id).sort((a, b) => (b.is_manager - a.is_manager) || a.title.localeCompare(b.title));
+  el.innerHTML = `${head(d.name, '<a href="#/departments">Departments</a> /', `${isCEO() ? '<button class="btn" id="editD">Edit</button>' : ''}${isPeopleAdmin() ? '<button class="btn" id="addSeat">+ Seat</button>' : ''}${isMgr() ? '<button class="btn primary" id="addT">+ Task</button>' : ''}`)}
+  <div class="stack">
+    <div class="card"><div class="row">${pill(d.status)}<span class="pill">${esc(label(d.group_name))}</span></div><p style="margin:10px 0 0">${esc(d.description || '')}</p></div>
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><h2>Seats</h2><span class="muted small">A seat is a role; a human or an AI agent fills it</span></div>
+        <div class="list">${roles.map(r => {
+          const occ = occupantsOf(r.id);
+          return `<div class="item"><div class="grow"><div class="title">${esc(r.title)} ${r.is_manager ? '<span class="pill accent">Manager</span>' : ''}${r.is_team_lead ? '<span class="pill info">Team lead</span>' : ''}</div>
+            <div class="small muted">${occ.length ? occ.map(m => `<a href="#/member/${m.id}">${esc(m.full_name)}</a>${m.member_type === 'ai_agent' ? ' (AI)' : ''}`).join(', ') : 'Open seat'}</div></div>
+            ${isPeopleAdmin() ? `<button class="btn sm" data-fill="${r.id}">${occ.length ? 'Add person' : 'Fill seat'}</button>` : ''}</div>`;
+        }).join('') || '<div class="empty">No seats yet.</div>'}</div></div>
+      <div class="card"><div class="card-head"><h2>KPIs</h2></div>
+        <div class="list">${kpis.map(k => { const v = kpiVals.find(x => x.kpi_id === k.id); return `<div class="item"><div class="grow"><div class="title">${esc(k.name)}</div><div class="small muted">${esc(k.definition)}</div></div><b>${v ? esc(v.value) + (k.unit === '%' ? '%' : ' ' + esc(k.unit)) : '—'}</b>${isMgr() ? `<button class="btn sm" data-kpi="${k.id}">Record</button>` : ''}</div>`; }).join('') || '<div class="empty">No KPIs yet.</div>'}</div></div>
+    </div>
+    <div class="card"><div class="card-head"><h2>Tasks</h2></div><div class="list">${tasks.length ? tasks.map(taskRow).join('') : '<div class="empty">No tasks for this department yet.</div>'}</div></div>
+  </div>`;
+  $$('[data-task]', el).forEach(n => n.onclick = () => openTask(n.dataset.task));
+  const at = $('#addT', el); if (at) at.onclick = () => newTask({ department_id: id });
+  const as = $('#addSeat', el);
+  if (as) as.onclick = () => modal('Add a seat', fields([
+    { name: 'title', label: 'Role title', required: true, placeholder: 'e.g. Catalogue Writer' },
+    { name: 'job_description', label: 'Job description', type: 'textarea' },
+    { name: 'responsibilities', label: 'Responsibilities (one per line)', type: 'textarea' },
+    { name: 'kind', label: 'Level', type: 'select', options: [{ value: 'member', label: 'Team member' }, { value: 'lead', label: 'Team lead' }, { value: 'manager', label: 'Manager' }], value: 'member', empty: false },
+  ]), {
+    onSubmit: async v => {
+      const mgr = roles.find(r => r.is_manager);
+      await run(sb.from('gg_roles').insert({ department_id: id, title: v.title, job_description: v.job_description, responsibilities: (v.responsibilities || '').split('\n').map(s => s.trim()).filter(Boolean), is_manager: v.kind === 'manager', is_team_lead: v.kind === 'lead', reports_to_role_id: v.kind === 'manager' ? null : mgr?.id || null, status: 'open' }));
+      toast('Seat added'); rerender();
+    }
+  });
+  $$('[data-fill]', el).forEach(b => b.onclick = () => fillSeat(S.core.role[b.dataset.fill]));
+  $$('[data-kpi]', el).forEach(b => b.onclick = () => modal('Record KPI value', fields([
+    { name: 'period_start', label: 'Period start', type: 'date', required: true, value: new Date(new Date().setDate(1)).toISOString().slice(0, 10) },
+    { name: 'value', label: 'Value', type: 'number', step: 'any', required: true },
+  ]), { onSubmit: async v => { await run(sb.from('gg_kpi_values').upsert({ kpi_id: b.dataset.kpi, ...v }, { onConflict: 'kpi_id,period_start' })); toast('Saved'); rerender(); } }));
+  const ed = $('#editD', el);
+  if (ed) ed.onclick = () => modal('Edit department', fields([
+    { name: 'name', label: 'Name', required: true, value: d.name },
+    { name: 'description', label: 'Description', type: 'textarea', value: d.description },
+    { name: 'group_name', label: 'Group', type: 'select', options: choices(['executive', 'product_pipeline', 'growth', 'people', 'other']), value: d.group_name, empty: false },
+    { name: 'status', label: 'Status', type: 'select', options: choices(['active', 'paused', 'deactivated']), value: d.status, empty: false, hint: 'Deactivating keeps all history' },
+  ]), { onSubmit: async v => { await run(sb.from('gg_departments').update(v).eq('id', id)); toast('Saved'); rerender(); } });
+};
+function fillSeat(role) {
+  modal('Fill seat: ' + role.title, fields([
+    { name: 'member_id', label: 'Member', type: 'select', required: true, options: activeMembers().map(m => ({ value: m.id, label: `${m.full_name}${m.member_type === 'ai_agent' ? ' (AI)' : ''}` })) },
+  ]) + '<p class="small muted">No one suitable? Add them on the Team page first.</p>', {
+    onSubmit: async v => {
+      await run(sb.from('gg_role_assignments').insert({ role_id: role.id, member_id: v.member_id }));
+      await sb.from('gg_roles').update({ status: 'active' }).eq('id', role.id);
+      if (role.is_manager && isCEO()) await sb.from('gg_departments').update({ manager_member_id: v.member_id }).eq('id', role.department_id);
+      toast('Seat filled'); rerender();
+    }
+  });
+}
+
+/* ================= TEAM ================= */
+function readiness(m, skillsCount) {
+  const reasons = [];
+  if (m.status === 'deactivated' || m.status === 'paused') return { level: 'bad', reasons: ['Account ' + m.status] };
+  if (m.status === 'probation') reasons.push('On probation');
+  if (!seatsOf(m.id).length) reasons.push('No seat assigned');
+  if (!skillsCount) reasons.push('No skills added');
+  if (m.member_type === 'ai_agent' && !m.provider) reasons.push('AI provider not chosen');
+  return { level: reasons.length ? 'warn' : 'good', reasons };
+}
+ROUTES.team = async el => {
+  const [skills, tasks] = await Promise.all([
+    run(sb.from('gg_member_skills').select('member_id').eq('status', 'active')),
+    run(sb.from('gg_tasks').select('assignee_member_id,status').in('status', ['planned', 'in_progress', 'submitted', 'blocked'])),
+  ]);
+  const f = sessionStorage.getItem('ggTeam') || 'all';
+  const list = S.core.members.filter(m => f === 'all' || (f === 'human' ? m.member_type === 'human' : m.member_type === 'ai_agent'));
+  el.innerHTML = `${head('Team', '', isPeopleAdmin() ? '<button class="btn primary" id="newM">+ Add employee or agent</button>' : '')}
+  <div class="tabs" style="margin-bottom:14px">${[['all', 'Everyone'], ['human', 'Humans'], ['ai', 'AI agents']].map(([k, t]) => `<button data-f="${k}" class="${f === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+  <div class="card"><div class="table-wrap"><table><thead><tr><th></th><th>Name</th><th>Seat</th><th>Department</th><th>Status</th><th>Activity</th><th>Open tasks</th><th>Ready</th></tr></thead><tbody>
+  ${list.map(m => {
+    const r = readiness(m, skills.filter(s => s.member_id === m.id).length);
+    const seats = seatsOf(m.id);
+    return `<tr class="clickable" data-m="${m.id}"><td>${avatar(m)}</td><td><b>${esc(m.full_name)}</b><div class="small muted">${m.member_type === 'ai_agent' ? 'AI agent' + (m.provider ? ' · ' + esc(m.provider) : '') : 'Human'}</div></td>
+      <td>${seats.map(s => esc(s.title)).join(', ') || '<span class="muted">—</span>'}</td><td>${esc(deptOfMember(m.id)?.name || '—')}</td><td>${pill(m.status)}</td><td>${pill(m.activity_status)}</td>
+      <td>${tasks.filter(t => t.assignee_member_id === m.id).length}</td><td><span class="dot ${r.level}" title="${esc(r.reasons.join(', ') || 'Ready')}"></span></td></tr>`;
+  }).join('') || '<tr><td colspan="8" class="empty">No one here yet.</td></tr>'}
+  </tbody></table></div></div>`;
+  $$('[data-f]', el).forEach(b => b.onclick = () => { sessionStorage.setItem('ggTeam', b.dataset.f); rerender(); });
+  $$('[data-m]', el).forEach(r => r.onclick = () => location.hash = '#/member/' + r.dataset.m);
+  const nm = $('#newM', el); if (nm) nm.onclick = () => memberForm();
+};
+function memberForm(m) {
+  const humans = S.core.members.filter(x => x.member_type === 'human' && x.status !== 'deactivated');
+  modal(m ? 'Edit ' + m.full_name : 'Add employee or AI agent', fields([
+    { name: 'full_name', label: 'Name', required: true, value: m?.full_name, placeholder: 'e.g. Priya Sharma, or Catalogue Writer Agent 1' },
+    { name: 'member_type', label: 'Type', type: 'select', options: [{ value: 'human', label: 'Human employee' }, { value: 'ai_agent', label: 'AI agent' }], value: m?.member_type || 'human', empty: false },
+    { name: 'provider', label: 'AI provider (agents only)', type: 'select', options: choices(['claude', 'gemini', 'openai', 'other']), value: m?.provider, empty: 'Not chosen / human' },
+    { name: 'model', label: 'Model (agents only)', value: m?.model },
+    { name: 'accountable_member_id', label: 'Human who answers for this agent', type: 'select', options: opts(humans, 'full_name'), value: m?.accountable_member_id, hint: 'Every AI agent needs a responsible human' },
+    { name: 'email', label: 'Email (humans)', type: 'email', value: m?.email },
+    { name: 'status', label: 'Status', type: 'select', options: choices(['probation', 'active', 'paused', 'deactivated']), value: m?.status || 'active', empty: false, hint: 'New AI agents usually start on probation' },
+    { name: 'notes', label: 'Instructions / notes', type: 'textarea', value: m?.notes },
+  ]), {
+    onSubmit: async v => {
+      if (v.member_type === 'human') { v.provider = null; v.model = null; }
+      if (v.member_type === 'ai_agent' && !v.accountable_member_id) { toast('Choose the human who answers for this agent', 'err'); return false; }
+      if (m) { await run(sb.from('gg_members').update(v).eq('id', m.id)); toast('Saved'); rerender(); return; }
+      const x = await run(sb.from('gg_members').insert(v).select().single());
+      if (v.member_type === 'ai_agent' && v.status === 'probation') await sb.from('gg_agent_probation').insert({ member_id: x.id });
+      toast('Added'); location.hash = '#/member/' + x.id;
+    }
+  });
+}
+ROUTES.member = async (el, id) => {
+  const m = S.core.member[id];
+  if (!m) { el.innerHTML = '<div class="card empty">Member not found.</div>'; return; }
+  const [mskills, allSkills, tasks, access, folders, repos, probation] = await Promise.all([
+    run(sb.from('gg_member_skills').select('*').eq('member_id', id)),
+    run(sb.from('gg_skills').select('*').order('name')),
+    run(sb.from('gg_tasks').select('*').eq('assignee_member_id', id).order('created_at', { ascending: false }).limit(30)),
+    run(sb.from('gg_resource_access').select('*').eq('grantee_type', 'member').eq('grantee_id', id)),
+    run(sb.from('gg_folders').select('*').order('name')),
+    run(sb.from('gg_repositories').select('*').order('name')),
+    run(sb.from('gg_agent_probation').select('*').eq('member_id', id).order('started_at', { ascending: false })),
+  ]);
+  const seats = seatsOf(id);
+  const roleAccess = seats.length ? await run(sb.from('gg_resource_access').select('*').eq('grantee_type', 'role').in('grantee_id', seats.map(s => s.id))) : [];
+  const r = readiness(m, mskills.filter(s => s.status === 'active').length);
+  const skillName = sid => allSkills.find(s => s.id === sid)?.name || '?';
+  const resName = a => a.resource_type === 'folder' ? (folders.find(f => f.id === a.resource_id)?.name || 'Folder') : a.resource_type === 'repository' ? (repos.find(f => f.id === a.resource_id)?.name || 'Repository') : label(a.resource_type);
+  const open = tasks.filter(t => !['verified', 'approved', 'live', 'cancelled'].includes(t.status));
+  const items = [];
+  if (isPeopleAdmin()) items.push({ label: 'Add skill', run: () => addSkillTo(m, allSkills) }, { label: 'Assign to a seat', run: () => assignSeat(m) });
+  if (isCEO()) items.push({ label: 'Give reference folder access', run: () => grantAccess(m, 'folder', folders) }, { label: 'Connect project or repository', run: () => grantAccess(m, 'repository', repos) });
+  if (isPeopleAdmin()) items.push({ label: 'Add instructions', run: () => memberForm(m) }, { label: 'Edit profile / status', run: () => memberForm(m) });
+
+  el.innerHTML = `${head(m.full_name, '<a href="#/team">Team</a> /', items.length ? menu('Add resources', items) : '')}
+  <div class="stack">
+    <div class="card"><div class="row" style="gap:16px">${avatar(m, true)}<div class="grow">
+      <div class="row"><h2>${esc(m.full_name)}</h2>${pill(m.status)}${pill(m.activity_status)}</div>
+      <div class="muted">${m.member_type === 'ai_agent' ? `AI agent · ${esc(m.provider || 'provider not chosen')}${m.model ? ' · ' + esc(m.model) : ''} · answers to ${esc(memberName(m.accountable_member_id))}` : `Human employee${m.email ? ' · ' + esc(m.email) : ''}`}</div>
+      <div class="small" style="margin-top:6px">${seats.length ? seats.map(s => `<b>${esc(s.title)}</b> in ${esc(deptName(s.department_id))}`).join(' · ') : '<span class="muted">No seat yet</span>'}</div></div>
+      <div style="text-align:right"><div class="row"><span class="dot ${r.level}"></span><b>${r.level === 'good' ? 'Ready' : r.level === 'warn' ? 'Not fully ready' : 'Blocked'}</b></div><div class="small muted">${esc(r.reasons.join(' · '))}</div></div></div>
+      ${m.notes ? `<div class="notice info" style="margin-top:12px">${esc(m.notes)}</div>` : ''}</div>
+    <div class="grid g3">
+      <div class="card"><div class="card-head"><h2>Skills</h2></div><div class="list">${mskills.map(s => `<div class="item"><div class="grow"><div class="title">${esc(skillName(s.skill_id))}</div></div><span class="pill accent">${esc(label(s.level))}</span>${s.status !== 'active' ? pill(s.status) : ''}</div>`).join('') || '<div class="empty">No skills yet.</div>'}</div></div>
+      <div class="card"><div class="card-head"><h2>Access</h2><span class="muted small">Attached → Accessible → Usable</span></div><div class="list">
+        ${[...roleAccess.map(a => ({ ...a, via: 'seat' })), ...access.map(a => ({ ...a, via: 'personal' }))].map(a => `<div class="item"><div class="grow"><div class="title">${esc(resName(a))}</div><div class="small muted">${esc(label(a.resource_type))} · ${esc(label(a.permission_level))} · via ${a.via}${a.expires_at ? ' · until ' + fmtDate(a.expires_at) : ''}</div></div>${pill(a.state)}</div>`).join('') || '<div class="empty">No folders or repositories yet.</div>'}</div></div>
+      <div class="card"><div class="card-head"><h2>Workload</h2></div><div class="stat" style="cursor:default"><div><div class="num">${open.length}</div><div class="muted">open tasks</div></div></div>
+        ${probation[0] ? `<div class="section-label">Probation</div><div>${pill(probation[0].status)} <span class="small">${probation[0].tasks_passed} of ${probation[0].tasks_required} test tasks passed</span></div>` : ''}</div>
+    </div>
+    <div class="card"><div class="card-head"><h2>Tasks</h2></div><div class="list">${tasks.length ? tasks.map(taskRow).join('') : '<div class="empty">No tasks yet.</div>'}</div></div>
+  </div>`;
+  $$('[data-task]', el).forEach(n => n.onclick = () => openTask(n.dataset.task));
+};
+function addSkillTo(m, allSkills) {
+  modal('Add skill to ' + m.full_name, fields([
+    { name: 'skill_id', label: 'Existing skill', type: 'select', options: opts(allSkills.filter(s => s.status !== 'deactivated')), empty: '— or create a new one below —' },
+    { name: 'new_name', label: 'New skill name', placeholder: 'e.g. Amazon Product Title' },
+    { name: 'level', label: 'Level', type: 'select', options: choices(['beginner', 'skilled', 'expert']), value: 'skilled', empty: false },
+  ]), {
+    onSubmit: async v => {
+      let sid = v.skill_id;
+      if (!sid && v.new_name) {
+        if (!isMgr()) { toast('Only managers can create new skills', 'err'); return false; }
+        sid = (await run(sb.from('gg_skills').insert({ name: v.new_name, status: 'draft', owner_member_id: myId() }).select().single())).id;
+      }
+      if (!sid) { toast('Choose or name a skill', 'err'); return false; }
+      await run(sb.from('gg_member_skills').upsert({ member_id: m.id, skill_id: sid, level: v.level, status: 'active' }));
+      toast('Skill added'); rerender();
+    }
+  });
+}
+function assignSeat(m) {
+  modal('Assign ' + m.full_name + ' to a seat', fields([
+    { name: 'role_id', label: 'Seat', type: 'select', required: true, options: S.core.roles.filter(r => r.status !== 'deactivated').map(r => ({ value: r.id, label: `${deptName(r.department_id)} · ${r.title}${occupantsOf(r.id).length ? '' : ' (open)'}` })) },
+  ]), {
+    onSubmit: async v => {
+      const role = S.core.role[v.role_id];
+      await run(sb.from('gg_role_assignments').insert({ role_id: v.role_id, member_id: m.id }));
+      await sb.from('gg_roles').update({ status: 'active' }).eq('id', v.role_id);
+      if (role.is_manager && isCEO()) await sb.from('gg_departments').update({ manager_member_id: m.id }).eq('id', role.department_id);
+      toast('Seat assigned'); rerender();
+    }
+  });
+}
+function grantAccess(m, type, items) {
+  if (!items.length) { toast(`Add a ${type === 'folder' ? 'reference folder' : 'repository'} on the Skills & Knowledge page first`, 'err'); return; }
+  modal(`Give ${type} access`, fields([
+    { name: 'resource_id', label: type === 'folder' ? 'Folder' : 'Repository', type: 'select', required: true, options: opts(items) },
+    { name: 'permission_level', label: 'Permission', type: 'select', options: choices(['view', 'use', 'edit', 'publish']), value: 'view', empty: false, hint: 'Publish is never given by default' },
+    { name: 'state', label: 'State', type: 'select', options: [{ value: 'attached', label: 'Attached (linked only)' }, { value: 'accessible', label: 'Accessible (can open it)' }, { value: 'usable', label: 'Usable (checked and working)' }], value: 'attached', empty: false },
+    { name: 'expires_at', label: 'Access ends (optional)', type: 'date' },
+  ]) + '<p class="small muted">Tip: access is usually better given to the seat, so a replacement inherits it.</p>', {
+    onSubmit: async v => {
+      await run(sb.from('gg_resource_access').upsert({ ...v, resource_type: type, grantee_type: 'member', grantee_id: m.id, granted_by_member_id: myId() }, { onConflict: 'resource_type,resource_id,grantee_type,grantee_id' }));
+      toast('Access saved'); rerender();
+    }
+  });
+}
+
+/* ================= SKILLS & KNOWLEDGE ================= */
+ROUTES.knowledge = async el => {
+  const [skills, holders, folders, repos, access] = await Promise.all([
+    run(sb.from('gg_skills').select('*').order('name')),
+    run(sb.from('gg_member_skills').select('skill_id').eq('status', 'active')),
+    run(sb.from('gg_folders').select('*').order('name')),
+    run(sb.from('gg_repositories').select('*').order('name')),
+    run(sb.from('gg_resource_access').select('*').eq('resource_type', 'repository')),
+  ]);
+  const overdue = f => f.review_date && new Date(f.review_date) < new Date();
+  el.innerHTML = `${head('Skills & Knowledge')}
+  <div class="stack">
+    <div class="card"><div class="card-head"><h2>Skills</h2><span class="muted small">A skill = instructions + reference folders + permissions + quality checklist</span><div class="spacer"></div>${isMgr() ? '<button class="btn sm primary" id="newS">+ Skill</button>' : ''}</div>
+      <div class="table-wrap"><table><thead><tr><th>Skill</th><th>Department</th><th>Status</th><th>Held by</th><th>Checklist</th></tr></thead><tbody>
+      ${skills.map(s => `<tr class="clickable" data-s="${s.id}"><td><b>${esc(s.name)}</b><div class="small muted">${esc(s.description || '')}</div></td><td>${esc(deptName(s.department_id))}</td><td>${pill(s.status)}</td><td>${holders.filter(h => h.skill_id === s.id).length}</td><td>${(s.quality_checklist || []).length} checks</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No skills yet.</td></tr>'}
+      </tbody></table></div></div>
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><h2>Reference folders</h2><div class="spacer"></div>${isMgr() ? '<button class="btn sm primary" id="newF">+ Folder</button>' : ''}</div>
+        <div class="list">${folders.map(f => `<div class="item"><div class="grow"><div class="title">${esc(f.name)}</div><div class="small muted">${esc(deptName(f.department_id))} · owner ${esc(memberName(f.owner_member_id))}${f.review_date ? ' · review ' + fmtDate(f.review_date) : ''}</div></div>${overdue(f) ? '<span class="pill bad">Review overdue</span>' : ''}${pill(f.status)}</div>`).join('') || '<div class="empty">No folders yet. Add SOPs, brand guides, templates and past projects.</div>'}</div></div>
+      <div class="card"><div class="card-head"><h2>Projects & repositories</h2><span class="muted small">Access is given by role</span><div class="spacer"></div>${isCEO() ? '<button class="btn sm primary" id="newR">+ Repository</button>' : ''}</div>
+        <div class="list">${repos.map(r => `<div class="item"><div class="grow"><div class="title">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.name)} ↗</a>` : esc(r.name)}</div><div class="small muted">${esc(r.purpose || '')} · ${esc(deptName(r.department_id))} · ${access.filter(a => a.resource_id === r.id).length} with access${r.latest_activity_at ? ' · active ' + fmtDate(r.latest_activity_at) : ''}</div></div>${pill(r.status)}${isCEO() ? `<button class="btn sm" data-repo="${r.id}">Give a seat access</button>` : ''}</div>`).join('') || '<div class="empty">No repositories connected yet.</div>'}</div></div>
+    </div>
+  </div>`;
+  const ns = $('#newS', el); if (ns) ns.onclick = () => skillForm();
+  $$('[data-s]', el).forEach(r => r.onclick = () => skillForm(skills.find(s => s.id === r.dataset.s), folders));
+  const nf = $('#newF', el);
+  if (nf) nf.onclick = () => modal('New reference folder', fields([
+    { name: 'name', label: 'Name', required: true, placeholder: 'e.g. Brand guidelines' },
+    { name: 'description', label: 'What is in it', type: 'textarea' },
+    { name: 'department_id', label: 'Department', type: 'select', options: opts(S.core.departments), empty: 'Company-wide' },
+    { name: 'owner_member_id', label: 'Owner', type: 'select', options: opts(activeMembers(), 'full_name'), value: myId() },
+    { name: 'status', label: 'Status', type: 'select', options: choices(['draft', 'approved']), value: 'draft', empty: false },
+    { name: 'review_date', label: 'Review by', type: 'date', hint: 'So agents never follow outdated rules' },
+  ]), { onSubmit: async v => { await run(sb.from('gg_folders').insert(v)); toast('Folder added'); rerender(); } });
+  const nr = $('#newR', el);
+  if (nr) nr.onclick = () => modal('Connect a repository or project', fields([
+    { name: 'name', label: 'Name', required: true },
+    { name: 'url', label: 'Link', type: 'url', placeholder: 'https://github.com/…' },
+    { name: 'purpose', label: 'Purpose' },
+    { name: 'department_id', label: 'Department', type: 'select', options: opts(S.core.departments) },
+  ]), { onSubmit: async v => { await run(sb.from('gg_repositories').insert(v)); toast('Connected'); rerender(); } });
+  $$('[data-repo]', el).forEach(b => b.onclick = () => modal('Give a seat access', fields([
+    { name: 'grantee_id', label: 'Seat', type: 'select', required: true, options: S.core.roles.map(r => ({ value: r.id, label: `${deptName(r.department_id)} · ${r.title}` })) },
+    { name: 'permission_level', label: 'Permission', type: 'select', options: choices(['view', 'use', 'edit', 'publish']), value: 'view', empty: false },
+  ]), {
+    onSubmit: async v => {
+      await run(sb.from('gg_resource_access').upsert({ ...v, resource_type: 'repository', resource_id: b.dataset.repo, grantee_type: 'role', state: 'accessible', granted_by_member_id: myId() }, { onConflict: 'resource_type,resource_id,grantee_type,grantee_id' }));
+      toast('Access given to the seat'); rerender();
+    }
+  }));
+};
+async function skillForm(s, folders) {
+  const linked = s ? await run(sb.from('gg_skill_folders').select('folder_id').eq('skill_id', s.id)) : [];
+  const fl = folders || await run(sb.from('gg_folders').select('*').order('name'));
+  modal(s ? s.name : 'New skill', fields([
+    { name: 'name', label: 'Name', required: true, value: s?.name },
+    { name: 'description', label: 'Description', value: s?.description },
+    { name: 'department_id', label: 'Department', type: 'select', options: opts(S.core.departments), value: s?.department_id, empty: 'Company-wide (reusable)' },
+    { name: 'instructions', label: 'Instructions (the playbook)', type: 'textarea', rows: 5, value: s?.instructions },
+    { name: 'checklist', label: 'Quality checklist (one check per line)', type: 'textarea', rows: 4, value: (s?.quality_checklist || []).join('\n') },
+    { name: 'status', label: 'Status', type: 'select', options: choices(['draft', 'approved', 'deactivated']), value: s?.status || 'draft', empty: false },
+  ]) + (fl.length ? `<div class="field"><span>Reference folders included</span>${fl.map(f => `<label class="row small"><input type="checkbox" name="f_${f.id}" style="width:auto" ${linked.some(l => l.folder_id === f.id) ? 'checked' : ''}> ${esc(f.name)}</label>`).join('')}</div>` : ''), {
+    wide: true, onSubmit: async v => {
+      if (!isMgr()) { toast('Only managers can edit skills', 'err'); return false; }
+      const row = { name: v.name, description: v.description, department_id: v.department_id, instructions: v.instructions, status: v.status, quality_checklist: (v.checklist || '').split('\n').map(x => x.trim()).filter(Boolean) };
+      const saved = s ? await run(sb.from('gg_skills').update(row).eq('id', s.id).select().single()) : await run(sb.from('gg_skills').insert({ ...row, owner_member_id: myId() }).select().single());
+      const chosen = fl.filter(f => v['f_' + f.id]).map(f => f.id);
+      await run(sb.from('gg_skill_folders').delete().eq('skill_id', saved.id));
+      if (chosen.length) await run(sb.from('gg_skill_folders').insert(chosen.map(folder_id => ({ skill_id: saved.id, folder_id }))));
+      toast('Skill saved'); rerender();
+    }
+  });
+}
+
+/* ================= PURCHASE ================= */
+ROUTES.purchase = async el => {
+  const [suppliers, quotes, pos, lines, receipts] = await Promise.all([
+    run(sb.from('gg_suppliers').select('*').order('name')),
+    run(sb.from('gg_quotes').select('*').order('created_at', { ascending: false }).limit(100)),
+    run(sb.from('gg_purchase_orders').select('*').order('created_at', { ascending: false }).limit(100)),
+    run(sb.from('gg_po_lines').select('*')),
+    run(sb.from('gg_goods_receipts').select('*')),
+  ]);
+  const sup = id => suppliers.find(s => s.id === id)?.name || '—';
+  el.innerHTML = `${head('Purchase', '', isMgr() ? '<button class="btn" id="newSup">+ Supplier</button><button class="btn" id="newQ">+ Quote</button><button class="btn primary" id="newPO">+ Purchase order</button>' : '')}
+  <div class="notice info" style="margin-bottom:16px">Every purchase order needs your approval. Only supplier quotes (not web estimates) can go on a PO, and the person who requested a purchase can't confirm its delivery.</div>
+  <div class="stack">
+    <div class="card"><div class="card-head"><h2>Purchase orders</h2></div><div class="table-wrap"><table><thead><tr><th>PO</th><th>Supplier</th><th>Items</th><th>Total</th><th>Status</th><th>Requested by</th><th></th></tr></thead><tbody>
+    ${pos.map(p => { const ls = lines.filter(l => l.po_id === p.id); const rc = receipts.filter(r => r.po_id === p.id); return `<tr><td><b>${esc(p.po_number || p.id.slice(0, 8))}</b><div class="small muted">${fmtDate(p.created_at)}</div></td><td>${esc(sup(p.supplier_id))}</td><td class="small">${ls.map(l => `${esc(l.item_name)} × ${l.quantity}`).join('<br>')}</td><td>${inr(p.total_amount)}</td><td>${pill(p.status)}</td><td>${esc(memberName(p.requested_by_member_id))}</td>
+      <td>${isMgr() && ['approved', 'sent', 'partially_received'].includes(p.status) ? `<button class="btn sm" data-recv="${p.id}">Record delivery</button>` : ''}${rc.length ? `<div class="small muted">${rc.length} delivery check(s)</div>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="7" class="empty">No purchase orders yet.</td></tr>'}
+    </tbody></table></div></div>
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><h2>Suppliers</h2></div><div class="list">${suppliers.map(s => `<div class="item"><div class="grow"><div class="title">${esc(s.name)}</div><div class="small muted">${esc([s.contact_name, s.phone, s.payment_terms, s.lead_time_days ? s.lead_time_days + ' days lead time' : ''].filter(Boolean).join(' · '))}${s.on_time_pct != null ? ` · ${s.on_time_pct}% on time` : ''}</div></div>${pill(s.status)}${isCEO() && s.status === 'pending_approval' ? `<button class="btn sm good" data-sup="${s.id}">Approve</button>` : ''}</div>`).join('') || '<div class="empty">No suppliers yet.</div>'}</div></div>
+      <div class="card"><div class="card-head"><h2>Quotes</h2></div><div class="list">${quotes.map(q => `<div class="item"><div class="grow"><div class="title">${esc(q.item_name)}</div><div class="small muted">${esc(sup(q.supplier_id))}${q.moq ? ' · MOQ ' + q.moq : ''}${q.lead_time_days ? ' · ' + q.lead_time_days + ' days' : ''}</div></div><b>${inr(q.unit_price)}</b>${pill(q.price_source)}</div>`).join('') || '<div class="empty">No quotes yet.</div>'}</div></div>
+    </div>
+  </div>`;
+  const ns = $('#newSup', el);
+  if (ns) ns.onclick = () => modal('New supplier', `<div class="two">${fields([
+    { name: 'name', label: 'Name', required: true }, { name: 'contact_name', label: 'Contact person' }, { name: 'phone', label: 'Phone' }, { name: 'email', label: 'Email', type: 'email' },
+    { name: 'gstin', label: 'GSTIN' }, { name: 'payment_terms', label: 'Payment terms' }, { name: 'lead_time_days', label: 'Lead time (days)', type: 'number' }, { name: 'moq_notes', label: 'MOQ notes' },
+  ])}</div>${field({ name: 'address', label: 'Address', type: 'textarea', rows: 2 })}<p class="small muted">New suppliers need CEO approval before use.</p>`, {
+    wide: true, onSubmit: async v => {
+      const s = await run(sb.from('gg_suppliers').insert({ ...v, status: isCEO() ? 'active' : 'pending_approval' }).select().single());
+      if (!isCEO()) await run(sb.from('gg_approvals').insert({ approval_type: 'new_supplier', title: 'New supplier: ' + s.name, related_type: 'supplier', related_id: s.id, requested_by_member_id: myId() }));
+      toast(isCEO() ? 'Supplier added' : 'Supplier sent for approval'); rerender();
+    }
+  });
+  $$('[data-sup]', el).forEach(b => b.onclick = async () => { await run(sb.from('gg_suppliers').update({ status: 'active' }).eq('id', b.dataset.sup)); toast('Supplier approved'); rerender(); });
+  const nq = $('#newQ', el);
+  if (nq) nq.onclick = () => modal('New quote', fields([
+    { name: 'supplier_id', label: 'Supplier', type: 'select', required: true, options: opts(suppliers) },
+    { name: 'item_name', label: 'Item', required: true },
+    { name: 'unit_price', label: 'Unit price (₹)', type: 'number', step: '0.01', required: true },
+    { name: 'price_source', label: 'Where the price came from', type: 'select', options: [{ value: 'quoted_supplier', label: 'Quoted by the supplier' }, { value: 'estimated_web', label: 'Estimated from the web' }], value: 'quoted_supplier', empty: false },
+    { name: 'moq', label: 'MOQ', type: 'number' }, { name: 'lead_time_days', label: 'Lead time (days)', type: 'number' }, { name: 'valid_until', label: 'Valid until', type: 'date' },
+  ]), { onSubmit: async v => { await run(sb.from('gg_quotes').insert(v)); toast('Quote saved'); rerender(); } });
+  const np = $('#newPO', el);
+  if (np) np.onclick = () => {
+    const active = suppliers.filter(s => s.status === 'active');
+    if (!active.length) { toast('Add and approve a supplier first', 'err'); return; }
+    const qOpts = quotes.filter(q => q.price_source === 'quoted_supplier').map(q => ({ value: q.id, label: `${q.item_name} · ${sup(q.supplier_id)} · ${inr(q.unit_price)}` }));
+    modal('New purchase order', fields([
+      { name: 'supplier_id', label: 'Supplier', type: 'select', required: true, options: opts(active) },
+      { name: 'quote_id', label: 'Supplier quote', type: 'select', options: qOpts, empty: 'No quote (enter price below)' },
+      { name: 'item_name', label: 'Item', hint: 'Filled from the quote if you pick one' },
+      { name: 'quantity', label: 'Quantity', type: 'number', step: 'any', required: true, min: 0 },
+      { name: 'unit_price', label: 'Unit price (₹)', type: 'number', step: '0.01', hint: 'Filled from the quote if you pick one' },
+      { name: 'expected_date', label: 'Expected delivery', type: 'date' },
+      { name: 'po_number', label: 'PO number', placeholder: 'e.g. PO-2026-001' },
+    ]) + '<p class="small muted">This goes to your decision inbox for approval.</p>', {
+      submitLabel: 'Send for approval', onSubmit: async v => {
+        const q = quotes.find(x => x.id === v.quote_id);
+        const item = q?.item_name || v.item_name, price = q ? q.unit_price : v.unit_price;
+        if (!item || price == null) { toast('Pick a quote or enter item and price', 'err'); return false; }
+        const po = await run(sb.from('gg_purchase_orders').insert({ supplier_id: v.supplier_id, po_number: v.po_number, expected_date: v.expected_date, requested_by_member_id: myId(), status: 'draft' }).select().single());
+        await run(sb.from('gg_po_lines').insert({ po_id: po.id, quote_id: q?.id || null, item_name: item, quantity: Number(v.quantity), unit_price: Number(price) }));
+        const total = Number(v.quantity) * Number(price);
+        const ap = await run(sb.from('gg_approvals').insert({ approval_type: 'purchase_order', title: `PO: ${item} × ${v.quantity} from ${sup(v.supplier_id)}`, amount: total, approver_level: 'ceo', related_type: 'purchase_order', related_id: po.id, requested_by_member_id: myId(), details: { note: q ? 'Supplier quote attached' : 'No quote attached' } }).select().single());
+        await run(sb.from('gg_purchase_orders').update({ approval_id: ap.id, status: 'pending_approval' }).eq('id', po.id));
+        toast('Purchase order sent for approval'); rerender();
+      }
+    });
+  };
+  $$('[data-recv]', el).forEach(b => b.onclick = () => modal('Record delivery check', fields([
+    { name: 'received_by_member_id', label: 'Checked by', type: 'select', required: true, options: activeMembers().filter(m => m.member_type === 'human').map(m => ({ value: m.id, label: m.full_name })), value: myId(), hint: 'Must be someone other than the requester' },
+    { name: 'quantity_ok', label: 'Quantity OK', type: 'number', step: 'any', required: true },
+    { name: 'quantity_rejected', label: 'Quantity rejected', type: 'number', step: 'any', value: 0 },
+    { name: 'notes', label: 'Notes', type: 'textarea' },
+    { name: 'complete', label: 'Delivery complete?', type: 'select', options: [{ value: 'received', label: 'Yes, fully received' }, { value: 'partially_received', label: 'Partly received' }], value: 'received', empty: false },
+  ]), {
+    onSubmit: async v => {
+      const { complete, ...rc } = v;
+      await run(sb.from('gg_goods_receipts').insert({ ...rc, po_id: b.dataset.recv }));
+      await run(sb.from('gg_purchase_orders').update({ status: complete }).eq('id', b.dataset.recv));
+      toast('Delivery recorded'); rerender();
+    }
+  }));
+};
+
+/* ================= HR ================= */
+ROUTES.hr = async el => {
+  const [probation, leaves, openings] = await Promise.all([
+    run(sb.from('gg_agent_probation').select('*').order('started_at', { ascending: false })),
+    run(sb.from('gg_leave_requests').select('*').order('created_at', { ascending: false }).limit(50)),
+    run(sb.from('gg_job_openings').select('*').order('created_at', { ascending: false })),
+  ]);
+  const openSeats = S.core.roles.filter(r => r.status !== 'deactivated' && !occupantsOf(r.id).length);
+  el.innerHTML = `${head('HR', '', `<button class="btn" id="leave">Request leave</button>${isPeopleAdmin() ? '<button class="btn primary" id="newOpen">+ Job opening</button>' : ''}`)}
+  <div class="stack">
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><h2>Open seats (${openSeats.length})</h2></div><div class="list">${openSeats.map(r => `<div class="item"><div class="grow"><div class="title">${esc(r.title)}</div><div class="small muted">${esc(deptName(r.department_id))}</div></div>${isPeopleAdmin() ? `<button class="btn sm" data-fill="${r.id}">Fill seat</button>` : ''}</div>`).join('') || '<div class="empty">Every seat is filled.</div>'}</div></div>
+      <div class="card"><div class="card-head"><h2>AI agents on probation</h2><span class="muted small">Test tasks checked by a human</span></div><div class="list">${probation.map(p => `<div class="item"><div class="grow"><div class="title"><a href="#/member/${p.member_id}">${esc(memberName(p.member_id))}</a></div><div class="small muted">${p.tasks_passed} passed · ${p.tasks_failed} failed · ${p.tasks_required} needed</div><div class="bar" style="margin-top:6px"><i style="width:${Math.min(100, (p.tasks_passed / p.tasks_required) * 100)}%"></i></div></div>${pill(p.status)}
+        ${isPeopleAdmin() && p.status === 'in_progress' ? `<button class="btn sm good" data-pass="${p.id}">+ Pass</button><button class="btn sm bad" data-failp="${p.id}">+ Fail</button>` : ''}</div>`).join('') || '<div class="empty">No agents on probation.</div>'}</div></div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><h2>Leave requests</h2></div><div class="list">${leaves.map(l => `<div class="item"><div class="grow"><div class="title">${esc(memberName(l.member_id))}</div><div class="small muted">${fmtDate(l.start_date)} → ${fmtDate(l.end_date)} · ${esc(label(l.leave_type))}${l.reason ? ' · ' + esc(l.reason) : ''}</div></div>
+        ${isHR() && l.status === 'pending' ? `<button class="btn sm good" data-leave="${l.id}" data-to="approved">Approve</button><button class="btn sm bad" data-leave="${l.id}" data-to="rejected">Reject</button>` : pill(l.status)}</div>`).join('') || '<div class="empty">No leave requests.</div>'}</div></div>
+      <div class="card"><div class="card-head"><h2>Job openings</h2><span class="muted small">AI may screen; a human always decides</span></div><div class="list">${openings.map(o => `<div class="item"><div class="grow"><div class="title">${esc(o.title)}</div><div class="small muted">${esc(label(o.opening_type))}${o.role_id ? ' · ' + esc(S.core.role[o.role_id]?.title || '') : ''}</div></div>${pill(o.status)}</div>`).join('') || '<div class="empty">No openings.</div>'}</div></div>
+    </div>
+    ${isHR() ? '<div class="notice">Salary, attendance details, reviews and candidate data are private to HR and the CEO.</div>' : ''}
+  </div>`;
+  $$('[data-fill]', el).forEach(b => b.onclick = () => fillSeat(S.core.role[b.dataset.fill]));
+  const bump = async (id, col) => {
+    const p = probation.find(x => x.id === id);
+    const upd = { [col]: p[col] + 1 };
+    if (col === 'tasks_passed' && p.tasks_passed + 1 >= p.tasks_required) { upd.status = 'passed'; upd.finished_at = new Date().toISOString(); }
+    await run(sb.from('gg_agent_probation').update({ ...upd, checked_by_member_id: myId() }).eq('id', id));
+    if (upd.status === 'passed') { await sb.from('gg_members').update({ status: 'active' }).eq('id', p.member_id); toast('Probation passed: agent is now active'); }
+    rerender();
+  };
+  $$('[data-pass]', el).forEach(b => b.onclick = () => bump(b.dataset.pass, 'tasks_passed'));
+  $$('[data-failp]', el).forEach(b => b.onclick = () => bump(b.dataset.failp, 'tasks_failed'));
+  $$('[data-leave]', el).forEach(b => b.onclick = async () => { await run(sb.from('gg_leave_requests').update({ status: b.dataset.to, decided_by_member_id: myId() }).eq('id', b.dataset.leave)); toast(label(b.dataset.to)); rerender(); });
+  $('#leave', el).onclick = () => modal('Request leave', fields([
+    { name: 'start_date', label: 'From', type: 'date', required: true }, { name: 'end_date', label: 'To', type: 'date', required: true },
+    { name: 'leave_type', label: 'Type', type: 'select', options: choices(['casual', 'sick', 'earned', 'unpaid']), value: 'casual', empty: false }, { name: 'reason', label: 'Reason', type: 'textarea' },
+  ]), { onSubmit: async v => { await run(sb.from('gg_leave_requests').insert({ ...v, member_id: myId() })); toast('Leave requested'); rerender(); } });
+  const no = $('#newOpen', el);
+  if (no) no.onclick = () => modal('New job opening', fields([
+    { name: 'title', label: 'Title', required: true },
+    { name: 'role_id', label: 'For seat', type: 'select', options: openSeats.map(r => ({ value: r.id, label: `${deptName(r.department_id)} · ${r.title}` })) },
+    { name: 'opening_type', label: 'Hiring', type: 'select', options: [{ value: 'human', label: 'A human employee' }, { value: 'ai_agent', label: 'An AI agent' }], value: 'human', empty: false },
+    { name: 'description', label: 'Description', type: 'textarea' },
+  ]), {
+    onSubmit: async v => {
+      const o = await run(sb.from('gg_job_openings').insert({ ...v, status: isCEO() ? 'open' : 'pending_approval' }).select().single());
+      if (!isCEO()) await run(sb.from('gg_approvals').insert({ approval_type: v.opening_type === 'ai_agent' ? 'new_agent' : 'new_role', title: 'New opening: ' + o.title, related_type: 'job_opening', related_id: o.id, requested_by_member_id: myId() }));
+      toast('Opening created'); rerender();
+    }
+  });
+};
+
+boot();
