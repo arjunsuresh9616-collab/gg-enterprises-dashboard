@@ -363,7 +363,7 @@ ROUTES.dashboard = async el => {
 function deptGroups(tasks = []) {
   const groups = [['product_pipeline', 'Product pipeline'], ['growth', 'Growth'], ['people', 'People'], ['other', 'Other']];
   return groups.map(([g, t]) => {
-    const ds = S.core.departments.filter(d => d.group_name === g);
+    const ds = S.core.departments.filter(d => d.group_name === g && d.status !== 'deactivated');
     if (!ds.length) return '';
     return `<div class="group-title">${t}</div><div class="dept-grid" style="margin-bottom:14px">${ds.map(d => {
       const people = S.core.roles.filter(r => r.department_id === d.id).flatMap(r => occupantsOf(r.id));
@@ -765,7 +765,7 @@ ROUTES.approvals = async el => {
 ROUTES.departments = async el => {
   const tasks = await run(sb.from('gg_tasks').select('department_id,status'));
   el.innerHTML = `${head('Departments', '', isCEO() ? '<button class="btn primary" id="newD">+ Add department</button>' : '')}
-  <div class="card"><div class="row" style="margin-bottom:14px"><div class="ai-dot" style="width:26px;height:26px"></div><div><b>Office of the CEO</b> <span class="muted small">· CEO and the Executive AI Assistant</span></div><div style="flex:1"></div><a class="btn sm" href="#/department/${S.core.departments.find(d => d.group_name === 'executive')?.id}">Open</a></div>${deptGroups(tasks)}</div>`;
+  <div class="card"><div class="row" style="margin-bottom:14px"><div class="ai-dot" style="width:26px;height:26px"></div><div><b>Office of the CEO</b> <span class="muted small">· CEO and the Executive AI Assistant</span></div><div style="flex:1"></div><a class="btn sm" href="#/department/${S.core.departments.find(d => d.group_name === 'executive')?.id}">Open</a></div>${deptGroups(tasks)}${S.core.departments.some(d => d.status === 'deactivated') ? `<div class="small muted" style="margin-top:6px">Closed (history kept): ${S.core.departments.filter(d => d.status === 'deactivated').map(d => `<a href="#/department/${d.id}">${esc(d.name)}</a>`).join(', ')}</div>` : ''}</div>`;
   $$('[data-dept]', el).forEach(n => n.onclick = () => location.hash = '#/department/' + n.dataset.dept);
   const nd = $('#newD', el);
   if (nd) nd.onclick = () => modal('Add department', fields([
