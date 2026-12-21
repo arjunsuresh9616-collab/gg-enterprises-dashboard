@@ -230,3 +230,4 @@ tbody tr.clickable:hover { background: #fafaff; }
 .daypick input { width: auto; }
 input[type=range] { padding: 0; accent-color: var(--accent); }
 @media (max-width: 860px) { .choice-grid, .score-row { grid-template-columns: 1fr 1fr; } }
+.doc-text { white-space: pre-wrap; background: #f7f7fc; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.55; max-height: 420px; overflow: auto; }

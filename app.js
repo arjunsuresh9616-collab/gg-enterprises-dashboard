@@ -1128,12 +1128,13 @@ ROUTES.knowledge = async el => {
       </tbody></table></div></div>
     <div class="grid g2">
       <div class="card"><div class="card-head"><h2>Reference folders</h2><div class="spacer"></div>${isMgr() ? '<button class="btn sm primary" id="newF">+ Folder</button>' : ''}</div>
-        <div class="list">${folders.map(f => `<div class="item"><div class="grow"><div class="title">${esc(f.name)}</div><div class="small muted">${esc(deptName(f.department_id))} · owner ${esc(memberName(f.owner_member_id))}${f.review_date ? ' · review ' + fmtDate(f.review_date) : ''}</div></div>${overdue(f) ? '<span class="pill bad">Review overdue</span>' : ''}${pill(f.status)}</div>`).join('') || '<div class="empty">No folders yet. Add SOPs, brand guides, templates and past projects.</div>'}</div></div>
+        <div class="list">${folders.map(f => `<div class="item clickable" data-folder="${f.id}"><div class="grow"><div class="title">📁 ${esc(f.name)}</div><div class="small muted">${esc(deptName(f.department_id))} · owner ${esc(memberName(f.owner_member_id))}${f.review_date ? ' · review ' + fmtDate(f.review_date) : ''}</div></div>${overdue(f) ? '<span class="pill bad">Review overdue</span>' : ''}${pill(f.status)}</div>`).join('') || '<div class="empty">No folders yet. Add SOPs, brand guides, templates and past projects.</div>'}</div></div>
       <div class="card"><div class="card-head"><h2>Projects & repositories</h2><span class="muted small">Access is given by role</span><div class="spacer"></div>${isCEO() ? '<button class="btn sm primary" id="newR">+ Repository</button>' : ''}</div>
         <div class="list">${repos.map(r => `<div class="item"><div class="grow"><div class="title">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.name)} ↗</a>` : esc(r.name)}</div><div class="small muted">${esc(r.purpose || '')} · ${esc(deptName(r.department_id))} · ${access.filter(a => a.resource_id === r.id).length} with access${r.latest_activity_at ? ' · active ' + fmtDate(r.latest_activity_at) : ''}</div></div>${pill(r.status)}${isCEO() ? `<button class="btn sm" data-repo="${r.id}">Give a seat access</button>` : ''}</div>`).join('') || '<div class="empty">No repositories connected yet.</div>'}</div></div>
     </div>
   </div>`;
   const ns = $('#newS', el); if (ns) ns.onclick = () => skillForm();
+  $$('[data-folder]', el).forEach(n => n.onclick = () => openFolder(folders.find(f => f.id === n.dataset.folder)));
   $$('[data-s]', el).forEach(r => r.onclick = () => skillForm(skills.find(s => s.id === r.dataset.s), folders));
   const nf = $('#newF', el);
   if (nf) nf.onclick = () => modal('New reference folder', fields([
@@ -1431,5 +1432,36 @@ ROUTES.overview = async el => {
     });
   };
 };
+
+async function openFolder(f) {
+  const [files, links] = await Promise.all([
+    run(sb.from('gg_files').select('*').eq('folder_id', f.id).order('name')),
+    run(sb.from('gg_skill_folders').select('skill_id').eq('folder_id', f.id)),
+  ]);
+  const skills = links.length ? await run(sb.from('gg_skills').select('id,name').in('id', links.map(l => l.skill_id))) : [];
+  const canEdit = managesDept(f.department_id);
+  const m = modal('📁 ' + f.name, `
+    <div class="row" style="margin-bottom:8px">${pill(f.status)}<span class="pill">${esc(deptName(f.department_id))}</span>${f.review_date ? `<span class="pill">Review by ${fmtDate(f.review_date)}</span>` : ''}</div>
+    <p class="muted" style="margin-top:0">${esc(f.description || '')}</p>
+    ${skills.length ? `<p class="small">Used by skills: <b>${skills.map(x => esc(x.name)).join(', ')}</b></p>` : ''}
+    ${f.status === 'draft' && canEdit ? '<div class="notice" style="margin-bottom:10px">This folder is a draft. Read the documents, correct anything, then approve it.</div>' : ''}
+    <div class="list">${files.map(x => `<div class="item" style="flex-direction:column;align-items:stretch;gap:6px">
+      <div class="row"><span class="title grow">📄 ${esc(x.name)}</span>${x.external_url ? `<a class="btn sm" href="${esc(x.external_url)}" target="_blank" rel="noopener">Open ↗</a>` : ''}${x.content ? `<button type="button" class="btn sm" data-view="${x.id}">Read</button>` : ''}${canEdit && x.content ? `<button type="button" class="btn sm" data-edit="${x.id}">Edit</button>` : ''}</div>
+      <div class="doc-text" id="doc-${x.id}" hidden>${esc(x.content || '')}</div></div>`).join('') || '<div class="empty">No documents yet.</div>'}</div>
+    <div class="row" style="margin-top:12px">${canEdit ? '<button type="button" class="btn sm" id="addDoc">+ Add document</button>' : ''}${canEdit && f.status === 'draft' ? '<button type="button" class="btn sm good" id="approveFolder">Approve folder</button>' : ''}</div>`, { wide: true });
+  $$('[data-view]', m.wrap).forEach(b => b.onclick = () => { const d = $('#doc-' + b.dataset.view, m.wrap); d.hidden = !d.hidden; b.textContent = d.hidden ? 'Read' : 'Hide'; });
+  const docForm = x => modal(x ? 'Edit: ' + x.name : 'New document', fields([
+    { name: 'name', label: 'Title', required: true, value: x?.name },
+    { name: 'content', label: 'Text', type: 'textarea', rows: 18, required: true, value: x?.content },
+  ]), { wide: true, onSubmit: async v => {
+    if (x) await run(sb.from('gg_files').update({ name: v.name, content: v.content }).eq('id', x.id));
+    else await run(sb.from('gg_files').insert({ name: v.name, content: v.content, file_kind: 'reference', folder_id: f.id, mime_type: 'text/plain', uploaded_by_member_id: myId() }));
+    toast('Saved'); m.close(); openFolder(f);
+  } });
+  $$('[data-edit]', m.wrap).forEach(b => b.onclick = () => docForm(files.find(x => x.id === b.dataset.edit)));
+  const ad = $('#addDoc', m.wrap); if (ad) ad.onclick = () => docForm(null);
+  const ap = $('#approveFolder', m.wrap);
+  if (ap) ap.onclick = async () => { await run(sb.from('gg_folders').update({ status: 'approved' }).eq('id', f.id)); toast('Folder approved'); m.close(); rerender(); };
+}
 
 boot();
