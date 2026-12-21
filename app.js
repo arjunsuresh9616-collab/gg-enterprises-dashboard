@@ -43,10 +43,10 @@ async function run(q) {
 }
 
 const PILL = {
-  good: ['active', 'approved', 'verified', 'live', 'passed', 'received', 'completed', 'present', 'usable', 'quoted_supplier', 'hire'],
-  warn: ['pending', 'pending_approval', 'submitted', 'probation', 'paused', 'needs_info', 'waiting_input', 'on_hold', 'draft', 'attached', 'estimated_web', 'open'],
+  good: ['ready_for_client', 'paid', 'active', 'approved', 'verified', 'live', 'passed', 'received', 'completed', 'present', 'usable', 'quoted_supplier', 'hire'],
+  warn: ['enquiry', 'revisions', 'pending', 'pending_approval', 'submitted', 'probation', 'paused', 'needs_info', 'waiting_input', 'on_hold', 'draft', 'attached', 'estimated_web', 'open'],
   bad: ['blocked', 'failed', 'rejected', 'deactivated', 'cancelled', 'reject'],
-  info: ['in_progress', 'busy', 'sent', 'partially_received', 'accessible', 'planned', 'interpreted'],
+  info: ['in_production', 'delivered', 'in_progress', 'busy', 'sent', 'partially_received', 'accessible', 'planned', 'interpreted'],
 };
 function pill(s) {
   const k = Object.keys(PILL).find(k => PILL[k].includes(s)) || '';
@@ -235,7 +235,7 @@ window.addEventListener('unhandledrejection', e => toast('Error: ' + (e.reason?.
 const NAV = [
   ['dashboard', '◧', 'Dashboard'], ['overview', '▥', 'Team Overview'], ['assistant', '✦', 'Assistant'], ['projects', '▤', 'Projects'], ['tasks', '☑', 'Tasks'],
   ['approvals', '⚑', 'Approvals'], ['departments', '▦', 'Departments'], ['team', '☺', 'Team'], ['knowledge', '❖', 'Skills & Knowledge'],
-  ['purchase', '₹', 'Purchase'], ['hr', '♥', 'HR'],
+  ['clients', '▶', 'Client Orders'], ['purchase', '₹', 'Purchase'], ['hr', '♥', 'HR'],
 ];
 function showApp() {
   const me = S.appUser;
@@ -1193,6 +1193,81 @@ async function skillForm(s, folders) {
 }
 
 /* ================= PURCHASE ================= */
+const STYLES = { shorts: ['⚡', 'Shorts', '15–60 s vertical'], animation: ['🎨', 'Animation', '1–5 min animated'], inspiration: ['🌅', 'Inspiration', 'calm, uplifting story'], motivation: ['🔥', 'Motivation', 'energetic push'] };
+const ORDER_STEPS = ['enquiry', 'in_production', 'ready_for_client', 'delivered', 'paid'];
+ROUTES.clients = async el => {
+  const [orders, tasks] = await Promise.all([
+    run(sb.from('gg_client_orders').select('*').order('created_at', { ascending: false }).limit(200)),
+    run(sb.from('gg_tasks').select('id,title,status,assignee_member_id,client_order_id,created_at').not('client_order_id', 'is', null).order('created_at', { ascending: false }).limit(500)),
+  ]);
+  const can = S.appUser?.app_role === 'ceo' || managesDept(S.core.departments.find(d => d.name === 'Video Editing')?.id);
+  const current = o => tasks.find(t => t.client_order_id === o.id && t.status !== 'cancelled');
+  const count = st => orders.filter(o => st.includes(o.status)).length;
+  const due = orders.filter(o => ['delivered'].includes(o.status)).reduce((a, o) => a + Number(o.quoted_price || 0), 0);
+  el.innerHTML = `${head('Client Orders', '', can ? '<button class="btn primary" id="newOrder">+ New order</button>' : '')}
+  <div class="notice info" style="margin-bottom:16px">Paid video work for outside clients. You talk to the client, agree the price and send the finished video. Agents only write, plan and check — they never contact clients or take payments.</div>
+  <div class="order-stats">
+    <div class="card stat" style="cursor:default"><div><div class="num">${count(['enquiry'])}</div><div class="muted">Enquiries</div></div></div>
+    <div class="card stat" style="cursor:default"><div><div class="num">${count(['in_production', 'revisions'])}</div><div class="muted">In production</div></div></div>
+    <div class="card stat" style="cursor:default"><div><div class="num">${count(['ready_for_client'])}</div><div class="muted">Ready to send</div></div></div>
+    <div class="card stat" style="cursor:default"><div><div class="num">${inr(due)}</div><div class="muted">Delivered, not paid yet</div></div></div>
+  </div>
+  <div class="card"><div class="list">${orders.length ? orders.map(o => {
+    const st = STYLES[o.style] || ['', o.style, '']; const ct = current(o);
+    const late = o.deadline && !['delivered', 'paid', 'cancelled'].includes(o.status) && new Date(o.deadline + 'T18:00:00+05:30') < new Date();
+    return `<div class="item order-item" style="align-items:flex-start">
+      <div class="style-ic">${st[0]}</div>
+      <div class="grow">
+        <div class="row" style="gap:8px;flex-wrap:wrap"><span class="title">${esc(o.client_name)}</span>${pill(o.status)}${late ? '<span class="pill bad">Late</span>' : ''}${o.revision_count ? `<span class="pill">${o.revision_count} revision${o.revision_count > 1 ? 's' : ''}</span>` : ''}</div>
+        <div class="small muted">${esc(o.order_no)} · ${esc(st[1])} · ${esc(o.length_text || st[2])} · ${esc(o.language)} · due ${fmtDate(o.deadline)}</div>
+        <div class="small" style="margin-top:4px">${esc(o.brief.length > 160 ? o.brief.slice(0, 160) + '…' : o.brief)}</div>
+        ${ct ? `<div class="small" style="margin-top:6px">Now: <a href="#" data-otask="${ct.id}">${esc(ct.title.split(':')[0])}</a> · ${esc(memberName(ct.assignee_member_id) || 'no one in seat')} · ${pill(ct.status)}</div>` : ''}
+        ${o.delivery_link ? `<div class="small" style="margin-top:4px">Sent: <a href="${esc(o.delivery_link)}" target="_blank" rel="noopener">video link ↗</a></div>` : ''}
+        <div class="order-steps">${ORDER_STEPS.map(x => `<span class="${ORDER_STEPS.indexOf(x) <= ORDER_STEPS.indexOf(o.status === 'revisions' ? 'in_production' : o.status) ? 'done' : ''}">${esc(label(x))}</span>`).join('')}</div>
+      </div>
+      <div style="text-align:right;min-width:120px"><b>${o.quoted_price != null ? inr(o.quoted_price) : '—'}</b>
+        ${can ? `<div class="row" style="gap:6px;justify-content:flex-end;margin-top:8px;flex-wrap:wrap">
+          ${o.status === 'enquiry' ? `<button class="btn sm primary" data-ostart="${o.id}">Start production</button>` : ''}
+          ${o.status === 'ready_for_client' ? `<button class="btn sm primary" data-odeliver="${o.id}">Mark sent</button>` : ''}
+          ${['ready_for_client', 'delivered'].includes(o.status) ? `<button class="btn sm" data-orev="${o.id}">Client wants changes</button>` : ''}
+          ${o.status === 'delivered' ? `<button class="btn sm primary" data-opaid="${o.id}">Mark paid</button>` : ''}
+          ${!['paid', 'cancelled'].includes(o.status) ? `<button class="btn sm ghost" data-oedit="${o.id}">Edit</button>` : ''}
+        </div>` : ''}</div>
+    </div>`; }).join('') : `<div class="empty">No client orders yet.${can ? ' Press “+ New order” when a client agrees a video job.' : ''}</div>`}</div></div>`;
+
+  const orderForm = (o = {}) => fields([
+    { name: 'client_name', label: 'Client name', required: true, value: o.client_name },
+    { name: 'client_contact', label: 'Client phone / email', value: o.client_contact, hint: 'Only you and the Video Editing team can see this' },
+    { name: 'style', label: 'Video style', type: 'select', required: true, empty: false, value: o.style, options: Object.entries(STYLES).map(([k, v]) => ({ value: k, label: `${v[0]} ${v[1]} — ${v[2]}` })) },
+    { name: 'brief', label: 'Brief', type: 'textarea', rows: 5, required: true, value: o.brief, placeholder: 'Who is it for, the main message, offer, what to show, logo/footage from the client, things to avoid…' },
+    { name: 'length_text', label: 'Length', value: o.length_text, placeholder: 'e.g. 30 s' },
+    { name: 'language', label: 'Language', type: 'select', empty: false, value: o.language || 'Tamil + English mix', options: ['Tamil + English mix', 'Tamil', 'English'].map(v => ({ value: v, label: v })) },
+    { name: 'deliverables', label: 'Deliverables', value: o.deliverables, placeholder: 'e.g. 1 vertical reel + 1 square version' },
+    { name: 'deadline', label: 'Deadline', type: 'date', value: o.deadline },
+    { name: 'quoted_price', label: 'Agreed price (₹)', type: 'number', step: '0.01', min: 0, value: o.quoted_price },
+  ]);
+  const nb = $('#newOrder', el);
+  if (nb) nb.onclick = () => modal('New client order', orderForm() + '<p class="small muted">It is saved as an enquiry. Press “Start production” when the client confirms.</p>', {
+    wide: true, submitLabel: 'Save order', onSubmit: async v => {
+      await run(sb.from('gg_client_orders').insert({ ...v, quoted_price: v.quoted_price === '' || v.quoted_price == null ? null : Number(v.quoted_price), created_by_member_id: myId() }));
+      toast('Order saved'); rerender();
+    } });
+  $$('[data-oedit]', el).forEach(b => b.onclick = () => { const o = orders.find(x => x.id === b.dataset.oedit);
+    modal('Edit order ' + o.order_no, orderForm(o) + '<label class="field"><span>Notes</span><textarea name="notes" rows="3">' + esc(o.notes || '') + '</textarea></label>' + (o.status === 'enquiry' ? '<p class="small"><a href="#" id="cancelOrder" style="color:var(--bad)">Cancel this order</a></p>' : ''), {
+      wide: true, onSubmit: async v => { await run(sb.from('gg_client_orders').update({ ...v, quoted_price: v.quoted_price === '' || v.quoted_price == null ? null : Number(v.quoted_price) }).eq('id', o.id)); toast('Order updated'); rerender(); } });
+    const c = $('#cancelOrder'); if (c) c.onclick = async e => { e.preventDefault(); await run(sb.from('gg_client_orders').update({ status: 'cancelled' }).eq('id', o.id)); $('.modal-back')?.remove(); toast('Order cancelled'); rerender(); };
+  });
+  $$('[data-ostart]', el).forEach(b => b.onclick = async () => { b.disabled = true;
+    await run(sb.rpc('gg_start_client_order', { p_order: b.dataset.ostart }));
+    toast('Production started — the Video Script Writer has the task'); rerender(); });
+  $$('[data-odeliver]', el).forEach(b => b.onclick = () => modal('Mark as sent to client', fields([{ name: 'delivery_link', label: 'Link to the video you sent', placeholder: 'Drive / WeTransfer / YouTube unlisted link' }]), {
+    submitLabel: 'Mark sent', onSubmit: async v => { await run(sb.from('gg_client_orders').update({ status: 'delivered', delivery_link: v.delivery_link || null }).eq('id', b.dataset.odeliver)); toast('Marked as sent'); rerender(); } }));
+  $$('[data-orev]', el).forEach(b => b.onclick = () => modal('Client wants changes', fields([{ name: 'changes', label: 'What does the client want changed?', type: 'textarea', rows: 4, required: true, placeholder: 'Write each change with the time in the video, e.g. 0:12 make the offer text bigger' }]) + '<p class="small muted">A revision task goes to the Video Editor, then QC, then back to you.</p>', {
+    submitLabel: 'Send for revision', onSubmit: async v => { await run(sb.rpc('gg_client_order_revision', { p_order: b.dataset.orev, p_changes: v.changes })); toast('Revision task created'); rerender(); } }));
+  $$('[data-opaid]', el).forEach(b => b.onclick = async () => { await run(sb.from('gg_client_orders').update({ status: 'paid' }).eq('id', b.dataset.opaid)); toast('Marked as paid'); rerender(); });
+  $$('[data-otask]', el).forEach(a => a.onclick = e => { e.preventDefault(); openTask(a.dataset.otask); });
+};
+
 ROUTES.purchase = async el => {
   const [suppliers, quotes, pos, lines, receipts] = await Promise.all([
     run(sb.from('gg_suppliers').select('*').order('name')),
@@ -1473,24 +1548,29 @@ async function openFolder(f) {
 
 function routeCard(rules, deptId) {
   const R = S.core.role;
-  const byFrom = Object.fromEntries(rules.map(r => [r.from_role_id, r]));
-  const targets = new Set(rules.map(r => r.to_role_id));
-  const starts = [...new Set(rules.map(r => r.from_role_id))].filter(f => !targets.has(f));
-  const chains = starts.map(start => {
-    const steps = [start]; let cur = start, guard = 0;
-    while (byFrom[cur] && guard++ < 15) { steps.push(byFrom[cur].to_role_id); cur = byFrom[cur].to_role_id; }
-    return steps;
-  }).filter(c => c.some(rid => R[rid]?.department_id === deptId));
-  if (!chains.length) return '';
   const short = t => (t || '?').replace("Sandy's World – ", '').replace(' Agent', '');
+  const build = scope => {
+    const rs = rules.filter(r => r.applies_to === 'all' || r.applies_to === scope);
+    const byFrom = {}; rs.forEach(r => { if (!byFrom[r.from_role_id] || r.applies_to !== 'all') byFrom[r.from_role_id] = r; });
+    const targets = new Set(Object.values(byFrom).map(r => r.to_role_id));
+    return Object.keys(byFrom).filter(f => !targets.has(f)).map(start => {
+      const steps = [start]; let cur = start, guard = 0;
+      while (byFrom[cur] && guard++ < 15) { steps.push(byFrom[cur].to_role_id); cur = byFrom[cur].to_role_id; }
+      return { steps, byFrom, scope };
+    });
+  };
+  const seen = new Set();
+  const chains = [...build('client_orders').map(c => ({ ...c, tag: c.steps.some((rid, i) => c.byFrom[rid]?.applies_to === 'client_orders') ? 'Client orders' : '' })), ...build('internal').map(c => ({ ...c, tag: c.steps.some(rid => c.byFrom[rid]?.applies_to === 'internal') ? 'In-house' : '' }))]
+    .filter(c => { const k = c.steps.join('>'); if (seen.has(k)) return false; seen.add(k); return c.steps.some(rid => R[rid]?.department_id === deptId); });
+  if (!chains.length) return '';
   return `<div class="card"><div class="card-head"><h2>Work route</h2><span class="muted small">Finished work moves to the next seat automatically</span></div>
-    ${chains.map(c => `<div class="route" style="margin-bottom:12px">${c.map((rid, i) => {
-      const rule = byFrom[rid];
+    ${chains.map(c => `${c.tag ? `<div class="small muted" style="margin:0 0 6px;font-weight:600">${c.tag}</div>` : ''}<div class="route" style="margin-bottom:14px">${c.steps.map((rid, i) => {
+      const rule = c.byFrom[rid];
       const step = `<div class="route-step ${R[rid]?.department_id === deptId ? 'here' : ''}"><b>${esc(short(R[rid]?.title))}</b><small>${esc(deptName(R[rid]?.department_id))}</small></div>`;
-      if (i < c.length - 1) return step + `<div class="route-arrow ${rule.after_approval ? 'gate' : ''}">→<small>${rule.after_approval ? '✋ your OK' : esc(rule.title_prefix)}</small></div>`;
+      if (i < c.steps.length - 1) return step + `<div class="route-arrow ${rule.after_approval ? 'gate' : ''}">→<small>${rule.after_approval ? '✋ your OK' : esc(rule.title_prefix)}</small></div>`;
       return step + '<div class="route-arrow">→</div><div class="route-step end"><b>CEO approval</b><small>Decision inbox</small></div>';
     }).join('')}</div>`).join('')}
-    <p class="small muted" style="margin:4px 0 0">✋ = the next step starts only after you approve this one. If QC finds problems, the work goes back to the writer with the fixes.</p></div>`;
+    <p class="small muted" style="margin:4px 0 0">✋ = the next step starts only after you approve this one. If QC finds problems, the work goes back with the fixes.</p></div>`;
 }
 
 boot();
