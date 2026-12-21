@@ -740,12 +740,13 @@ ROUTES.tasks = async el => {
 };
 
 async function openTask(id) {
-  const [t, evidence, history, declines, outputs] = await Promise.all([
+  const [t, evidence, history, declines, outputs, tfiles] = await Promise.all([
     run(sb.from('gg_tasks').select('*').eq('id', id).single()),
     run(sb.from('gg_task_evidence').select('*').eq('task_id', id).order('created_at')),
     run(sb.from('gg_task_status_history').select('*').eq('task_id', id).order('created_at')),
     run(sb.from('gg_task_declines').select('*').eq('task_id', id).order('created_at')),
     run(sb.from('gg_task_outputs').select('*').eq('task_id', id).order('created_at', { ascending: false })),
+    run(sb.from('gg_files').select('id,name,file_kind,content,external_url').eq('task_id', id).order('created_at')),
   ]);
   const mine = t.assignee_member_id && t.assignee_member_id === myId();
   const canWork = mine || managesDept(t.department_id);
@@ -782,6 +783,8 @@ async function openTask(id) {
     ${actions.some(([s]) => needsEvidence(s)) ? '<p class="small muted">Verifying needs evidence: an output file, a check result or a live link.</p>' : ''}
     ${st === 'in_progress' ? `<div class="section-label">Progress</div><div class="row"><input type="range" id="prog" min="0" max="100" step="10" value="${t.progress_pct}" style="flex:1" ${canWork ? '' : 'disabled'}><b id="progVal" style="width:44px;text-align:right">${t.progress_pct}%</b>${canWork ? '<button type="button" class="btn sm" id="progSave">Save</button>' : ''}</div>` : ''}
     ${t.score_quality != null ? `<div class="section-label">Scores</div><div class="score-row"><div><small>Quality</small><b>${t.score_quality} ★</b></div><div><small>Effort</small><b>${t.score_effort} ★</b></div><div><small>On time</small><b>${t.score_on_time != null ? t.score_on_time + ' ★' : '—'}</b></div><div><small>Overall</small><b>${fmtScore(t.score_overall)}</b></div></div>${t.score_comment ? `<p class="small">“${esc(t.score_comment)}” <span class="muted">· ${esc(memberName(t.scored_by_member_id))}</span></p>` : ''}` : ''}
+    ${t.handoff_from_task_id ? `<div class="notice info small" style="margin:10px 0">🔁 Handed over automatically by the work route. <a href="#" data-src="${t.handoff_from_task_id}">Open the previous step</a></div>` : ''}
+    ${tfiles.length ? `<div class="section-label">Input files (${tfiles.length})</div>${tfiles.map(f => `<div class="item" style="flex-direction:column;align-items:stretch;gap:6px"><div class="row"><span class="title grow">📄 ${esc(f.name)}</span>${f.external_url ? `<a class="btn sm" href="${esc(f.external_url)}" target="_blank" rel="noopener">Open ↗</a>` : ''}${f.content ? `<button type="button" class="btn sm" data-fview="${f.id}">Read</button>` : ''}</div><div class="doc-text" id="tf-${f.id}" hidden>${esc(f.content || '')}</div></div>`).join('')}` : ''}
     ${outputs.length ? `<div class="section-label">Agent output</div>${outputs.map(o => `<div class="card" style="background:#fbfaff;margin-bottom:8px">${o.title ? `<b>${esc(o.title)}</b><br>` : ''}<div class="small muted" style="margin-bottom:6px">${esc(memberName(o.member_id))} · ${fmtTime(o.created_at)}</div><div style="white-space:pre-wrap;max-height:360px;overflow:auto">${esc(o.content)}</div></div>`).join('')}` : ''}
     <div class="section-label">Evidence (${evidence.length})</div>
     <div class="list">${evidence.map(e => `<div class="item"><span class="pill accent">${esc(label(e.evidence_type))}</span><div class="grow">${esc(e.summary || '')} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">Open link ↗</a>` : ''}</div><span class="small muted">${fmtTime(e.created_at)}</span></div>`).join('') || '<div class="small muted">No evidence yet.</div>'}</div>
@@ -792,6 +795,8 @@ async function openTask(id) {
   `, { wide: true });
 
   const done = () => { m.close(); rerender(); };
+  $$('[data-fview]', m.wrap).forEach(b => b.onclick = () => { const d = $('#tf-' + b.dataset.fview, m.wrap); d.hidden = !d.hidden; b.textContent = d.hidden ? 'Read' : 'Hide'; });
+  const srcLink = $('[data-src]', m.wrap); if (srcLink) srcLink.onclick = e => { e.preventDefault(); m.close(); openTask(srcLink.dataset.src); };
   const pr = $('#prog', m.wrap);
   if (pr) { pr.oninput = () => $('#progVal', m.wrap).textContent = pr.value + '%'; const ps = $('#progSave', m.wrap); if (ps) ps.onclick = async () => { await run(sb.from('gg_tasks').update({ progress_pct: Number(pr.value) }).eq('id', id)); toast('Progress saved'); done(); }; }
   $$('[data-to]', m.wrap).forEach(b => b.onclick = async () => {
@@ -905,7 +910,8 @@ ROUTES.departments = async el => {
 ROUTES.department = async (el, id) => {
   const d = S.core.dept[id];
   if (!d) { el.innerHTML = '<div class="card empty">Department not found.</div>'; return; }
-  const [kpis, tasks, kpiVals] = await Promise.all([
+  const [rules, kpis, tasks, kpiVals] = await Promise.all([
+    run(sb.from('gg_handoff_rules').select('*').eq('active', true)),
     run(sb.from('gg_kpis').select('*').eq('department_id', id).order('name')),
     run(sb.from('gg_tasks').select('*').eq('department_id', id).order('created_at', { ascending: false }).limit(50)),
     run(sb.from('gg_kpi_values').select('*').order('period_start', { ascending: false })),
@@ -925,6 +931,7 @@ ROUTES.department = async (el, id) => {
       <div class="card"><div class="card-head"><h2>KPIs</h2></div>
         <div class="list">${kpis.map(k => { const v = kpiVals.find(x => x.kpi_id === k.id); return `<div class="item"><div class="grow"><div class="title">${esc(k.name)}</div><div class="small muted">${esc(k.definition)}</div></div><b>${v ? esc(v.value) + (k.unit === '%' ? '%' : ' ' + esc(k.unit)) : '—'}</b>${isMgr() ? `<button class="btn sm" data-kpi="${k.id}">Record</button>` : ''}</div>`; }).join('') || '<div class="empty">No KPIs yet.</div>'}</div></div>
     </div>
+    ${routeCard(rules, id)}
     <div class="card"><div class="card-head"><h2>Tasks</h2></div><div class="list">${tasks.length ? tasks.map(taskRow).join('') : '<div class="empty">No tasks for this department yet.</div>'}</div></div>
   </div>`;
   $$('[data-task]', el).forEach(n => n.onclick = () => openTask(n.dataset.task));
@@ -1462,6 +1469,24 @@ async function openFolder(f) {
   const ad = $('#addDoc', m.wrap); if (ad) ad.onclick = () => docForm(null);
   const ap = $('#approveFolder', m.wrap);
   if (ap) ap.onclick = async () => { await run(sb.from('gg_folders').update({ status: 'approved' }).eq('id', f.id)); toast('Folder approved'); m.close(); rerender(); };
+}
+
+function routeCard(rules, deptId) {
+  const R = S.core.role;
+  const mine = rules.filter(r => R[r.from_role_id]?.department_id === deptId || R[r.to_role_id]?.department_id === deptId);
+  if (!mine.length) return '';
+  // build chains from rules
+  const byFrom = Object.fromEntries(rules.map(r => [r.from_role_id, r]));
+  const targets = new Set(rules.map(r => r.to_role_id));
+  const starts = [...new Set(mine.map(r => r.from_role_id))].filter(f => !targets.has(f) || !rules.some(x => x.to_role_id === f));
+  const chains = (starts.length ? starts : [mine[0].from_role_id]).map(start => {
+    const steps = [start]; let cur = start, guard = 0;
+    while (byFrom[cur] && guard++ < 10) { steps.push(byFrom[cur].to_role_id); cur = byFrom[cur].to_role_id; }
+    return steps;
+  });
+  return `<div class="card"><div class="card-head"><h2>Work route</h2><span class="muted small">Finished work moves to the next seat automatically</span></div>
+    ${chains.map(c => `<div class="route">${c.map((rid, i) => `<div class="route-step ${R[rid]?.department_id === deptId ? 'here' : ''}"><b>${esc(R[rid]?.title || '?')}</b><small>${esc(deptName(R[rid]?.department_id))}</small></div>${i < c.length - 1 ? `<div class="route-arrow">→<small>${esc(byFrom[rid]?.kind === 'check' ? 'check' : byFrom[rid]?.title_prefix || '')}</small></div>` : '<div class="route-arrow">→</div><div class="route-step end"><b>CEO approval</b><small>Decision inbox</small></div>'}`).join('')}</div>`).join('')}
+    <p class="small muted" style="margin:10px 0 0">If QC finds problems, the work goes back to the writer with the fixes. Only the last step comes to your Decision inbox.</p></div>`;
 }
 
 boot();
