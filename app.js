@@ -254,7 +254,9 @@ function showApp() {
   route();
 }
 async function refreshBadge() {
-  const { count } = await sb.from('gg_approvals').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+  let q = sb.from('gg_approvals').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+  q = isCEO() ? q.or('approver_level.eq.ceo,escalated.eq.true') : q.eq('approver_level', 'manager');
+  const { count } = await q;
   const b = $('#apprBadge');
   if (b) { b.hidden = !count; b.textContent = count || ''; }
 }
@@ -292,7 +294,7 @@ ROUTES.dashboard = async el => {
   const monthStart = month.toISOString().slice(0, 10);
   const todayIst = new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10);
   const [approvals, tasks, costs, budgets, wf, products, probation, todayReports] = await Promise.all([
-    run(sb.from('gg_approvals').select('*').eq('status', 'pending').order('created_at')),
+    run(sb.from('gg_approvals').select('*').eq('status', 'pending').order('created_at')).then(l => l.filter(needsMe)),
     run(sb.from('gg_tasks').select('id,title,status,department_id,assignee_member_id,due_at,planned_finish,blocked_reason,completed_at,priority')),
     run(sb.from('gg_cost_entries').select('category,amount').gte('incurred_on', monthStart)),
     run(sb.from('gg_budgets').select('category,amount').eq('month', monthStart)),
@@ -333,6 +335,7 @@ ROUTES.dashboard = async el => {
       <div class="card stat" onclick="location.hash='#/tasks'"><div class="ico" style="background:var(--bad-soft)">!</div><div><div class="num">${problems.length}</div><div class="muted">Blocked, failed or late</div></div></div>
       <div class="card stat" onclick="location.hash='#/tasks'"><div class="ico" style="background:var(--good-soft)">✓</div><div><div class="num">${doneWeek}</div><div class="muted">Verified in the last 7 days</div></div></div>
     </div>
+    ${isCEO() ? await companyOverview() : ''}
     <div class="grid g2">
       <div class="card">
         <div class="card-head"><h2>Decision inbox</h2><div class="spacer"></div><a href="#/approvals" class="small">View all →</a></div>
@@ -837,10 +840,13 @@ async function openTask(id) {
 }
 
 /* ================= APPROVALS ================= */
+const needsMe = a => isCEO() ? (a.approver_level === 'ceo' || a.escalated) : (a.approver_level === 'manager' && isMgr());
+const withWhom = a => a.approver_level === 'ceo' ? 'You (CEO decision)' : a.escalated ? 'You — no manager yet' : (memberName(S.core.seats.filter(x => S.core.role[x.role_id]?.is_manager && S.core.role[x.role_id]?.department_id === a.department_id).map(x => x.member_id)[0]) + ' (manager)');
 function approvalRow(a) {
   return `<div class="item" ${a.related_type === 'task' && a.related_id ? `data-appr-related="${a.related_id}"` : ''}><div class="grow"><div class="title">${esc(a.title)}</div>
-    <div class="small muted">${esc(label(a.approval_type))}${a.amount != null ? ' · <b>' + inr(a.amount) + '</b>' : ''} · from ${esc(memberName(a.requested_by_member_id))} · ${fmtTime(a.created_at)}${a.details?.note ? ' · ' + esc(a.details.note) : ''}</div></div>
-    ${a.status === 'pending' && (isCEO() || (a.approver_level === 'manager' && isMgr())) ? `<button class="btn sm good" data-appr="${a.id}" data-to="approved">Approve</button><button class="btn sm" data-appr="${a.id}" data-to="needs_info">Ask why</button><button class="btn sm bad" data-appr="${a.id}" data-to="rejected">Reject</button>` : pill(a.status)}</div>`;
+    <div class="small muted">${esc(label(a.approval_type))}${a.amount != null ? ' · <b>' + inr(a.amount) + '</b>' : ''} · from ${esc(memberName(a.requested_by_member_id))} · ${fmtTime(a.created_at)}${a.details?.note ? ' · ' + esc(a.details.note) : ''}</div>
+    <div class="small" style="margin-top:3px">${a.department_id ? esc(deptName(a.department_id)) + ' · ' : ''}${a.escalated && a.status === 'pending' ? '<span class="pill warn">No manager yet</span>' : a.status === 'pending' && !needsMe(a) ? '<span class="muted">With ' + esc(withWhom(a)) + '</span>' : ''}</div></div>
+    ${a.status === 'pending' && needsMe(a) ? `<button class="btn sm good" data-appr="${a.id}" data-to="approved">Approve</button><button class="btn sm" data-appr="${a.id}" data-to="needs_info">Ask why</button><button class="btn sm bad" data-appr="${a.id}" data-to="rejected">Reject</button>` : pill(a.status)}</div>`;
 }
 function wireApprovalRows(el) {
   $$('[data-appr]', el).forEach(b => b.onclick = () => {
@@ -873,10 +879,13 @@ function wireApprovalRows(el) {
 ROUTES.approvals = async el => {
   const tab = sessionStorage.getItem('ggApprTab') || 'pending';
   let q = sb.from('gg_approvals').select('*').order('created_at', { ascending: false }).limit(200);
-  if (tab === 'pending') q = q.in('status', ['pending', 'needs_info']);
-  const list = await run(q);
+  if (tab === 'pending' || tab === 'managers') q = q.in('status', ['pending', 'needs_info']);
+  let list = await run(q);
+  if (tab === 'pending') list = list.filter(a => a.status === 'needs_info' || needsMe(a));
+  if (tab === 'managers') list = list.filter(a => a.status === 'pending' && !needsMe(a));
   el.innerHTML = `${head('Approvals', '', isMgr() ? '<button class="btn primary" id="newA">+ Request approval</button>' : '')}
-  <div class="tabs" style="margin-bottom:14px"><button data-tab="pending" class="${tab === 'pending' ? 'on' : ''}">Waiting</button><button data-tab="all" class="${tab === 'all' ? 'on' : ''}">All</button></div>
+  <div class="tabs" style="margin-bottom:14px"><button data-tab="pending" class="${tab === 'pending' ? 'on' : ''}">Waiting for you</button>${isCEO() ? `<button data-tab="managers" class="${tab === 'managers' ? 'on' : ''}">With managers</button>` : ''}<button data-tab="all" class="${tab === 'all' ? 'on' : ''}">All</button></div>
+  ${isCEO() ? `<div class="notice info small" style="margin-bottom:12px">${tab === 'managers' ? 'Department managers approve and score their own team’s work. This list is for viewing only.' : 'Only CEO decisions come here: purchase orders, budgets, hiring, new agents, seats and skills — plus work from departments that have no manager yet.'}</div>` : ''}
   <div class="card"><div class="list">${list.length ? list.map(approvalRow).join('') : '<div class="empty">Nothing here.</div>'}</div></div>`;
   $$('[data-tab]', el).forEach(b => b.onclick = () => { sessionStorage.setItem('ggApprTab', b.dataset.tab); rerender(); });
   wireApprovalRows(el);
@@ -885,11 +894,10 @@ ROUTES.approvals = async el => {
     { name: 'title', label: 'What needs approval', required: true },
     { name: 'approval_type', label: 'Type', type: 'select', options: choices(['spend', 'publish', 'price_change', 'delete_listing', 'new_agent', 'new_role', 'new_department', 'advance_payment', 'ad_budget', 'plan', 'other']), value: 'spend', empty: false },
     { name: 'amount', label: 'Amount (₹)', type: 'number', step: '0.01' },
-    { name: 'approver_level', label: 'Who decides', type: 'select', options: [{ value: 'ceo', label: 'CEO' }, { value: 'manager', label: 'Department manager' }], value: 'ceo', empty: false },
     { name: 'note', label: 'Details', type: 'textarea' },
   ]), {
     submitLabel: 'Send for approval', onSubmit: async v => {
-      await run(sb.from('gg_approvals').insert({ title: v.title, approval_type: v.approval_type, amount: v.amount, approver_level: v.approver_level, details: { note: v.note }, requested_by_member_id: myId() }));
+      await run(sb.from('gg_approvals').insert({ title: v.title, approval_type: v.approval_type, amount: v.amount, details: { note: v.note }, requested_by_member_id: myId() }));
       toast('Sent for approval'); rerender();
     }
   });
@@ -1653,6 +1661,25 @@ function routeCard(rules, deptId) {
       return step + '<div class="route-arrow">→</div><div class="route-step end"><b>CEO approval</b><small>Decision inbox</small></div>';
     }).join('')}</div>`).join('')}
     <p class="small muted" style="margin:4px 0 0">✋ = the next step starts only after you approve this one. If QC finds problems, the work goes back with the fixes.</p></div>`;
+}
+
+async function companyOverview() {
+  const rows = await run(sb.rpc('gg_company_overview', { p_from: new Date(Date.now() - 7 * 864e5).toISOString(), p_to: new Date().toISOString() }));
+  const tot = k => rows.reduce((a, r) => a + Number(r[k] || 0), 0);
+  const cell = (n, bad) => n ? `<b class="${bad ? 'bad-text' : ''}">${n}</b>` : '<span class="muted">0</span>';
+  return `<div class="card">
+    <div class="card-head"><h2>Company overview</h2><span class="muted small">Last 7 days · managers approve their team's work, you see the result</span></div>
+    <div class="ov-sum"><span><b>${tot('done')}</b> done</span><span><b>${tot('open_tasks')}</b> open</span><span><b>${tot('waiting_manager')}</b> with managers</span><span class="${tot('late') + tot('blocked') ? 'bad-text' : ''}"><b>${tot('late') + tot('blocked')}</b> late or blocked</span></div>
+    <div class="table-wrap"><table class="table ov-table"><thead><tr><th>Department</th><th>Manager</th><th>Done</th><th>Open</th><th>With manager</th><th>Late</th><th>Blocked</th><th>Quality</th><th>Approves in</th></tr></thead><tbody>
+    ${rows.map(r => `<tr class="clickable" onclick="location.hash='#/department/${r.department_id}'">
+      <td><b>${esc(r.department)}</b></td>
+      <td>${r.has_manager ? esc(r.manager) : '<span class="pill warn">No manager — comes to you</span>'}</td>
+      <td>${cell(r.done)}</td><td>${cell(r.open_tasks)}</td>
+      <td>${cell(r.waiting_manager)}${r.oldest_waiting_hours > 24 ? ` <span class="small bad-text">oldest ${Math.round(r.oldest_waiting_hours / 24)}d</span>` : ''}</td>
+      <td>${cell(r.late, true)}</td><td>${cell(r.blocked, true)}</td>
+      <td>${r.avg_score != null ? fmtScore(r.avg_score) : '<span class="muted">—</span>'}</td>
+      <td>${r.avg_hours_to_approve != null ? (r.avg_hours_to_approve < 24 ? Math.round(r.avg_hours_to_approve) + ' h' : Math.round(r.avg_hours_to_approve / 24) + ' d') : '<span class="muted">—</span>'}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
 }
 
 boot();

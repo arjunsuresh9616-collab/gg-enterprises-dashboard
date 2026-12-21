@@ -248,3 +248,9 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
 .order-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
 .order-stats .card { margin: 0; }
 @media (max-width: 700px) { .order-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .order-item { flex-wrap: wrap; } .order-item > div:last-child { width: 100%; text-align: left !important; } .order-item > div:last-child .row { justify-content: flex-start !important; } }
+.ov-sum { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 12px; font-size: 14px; color: var(--muted); }
+.ov-sum b { color: var(--text, #111); font-size: 18px; margin-right: 3px; }
+.bad-text, .ov-sum .bad-text b { color: var(--bad, #d33) !important; }
+.ov-table tr.clickable { cursor: pointer; }
+.ov-table tr.clickable:hover td { background: #fafaff; }
+.table-wrap { overflow-x: auto; }
