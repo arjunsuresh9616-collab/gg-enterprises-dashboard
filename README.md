@@ -9,7 +9,8 @@ The CEO dashboard for GG Enterprises, an AI-powered virtual company where human 
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Executive Assistant bar, decision inbox, things that need attention, product pipeline, money, people, departments |
+| Dashboard | Executive Assistant bar, today's department reports, decision inbox, things that need attention, product pipeline, money, people, departments |
+| Daily Reports | One short report per department per day from its manager: summary, done / late / blocked, problems and what needs the CEO. Work is reviewed by the department manager, not the CEO |
 | Assistant | Your instructions (exact words) and turning them into projects |
 | Projects | Projects, product cards moving through the workflow, batches |
 | Tasks | Board by status; evidence is required before anything is verified; decline with notification |

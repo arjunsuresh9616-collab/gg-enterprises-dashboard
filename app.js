@@ -22,6 +22,9 @@ const isHR = () => ['ceo', 'hr'].includes(S.appUser?.app_role);
 const isPeopleAdmin = () => ['ceo', 'manager', 'hr'].includes(S.appUser?.app_role);
 const managesDept = id => isCEO() || S.myDepts.includes(id);
 const canCreateTasks = () => isCEO() || S.myDepts.length > 0;
+// Like a real company: when a department has its own manager, that manager reviews the work, not the CEO.
+const deptManager = id => S.core?.dept[id]?.manager_member_id || null;
+const ceoLeavesReview = id => isCEO() && !!deptManager(id) && deptManager(id) !== myId();
 const toLocalInput = d => { const x = d ? new Date(d) : new Date(); const p = n => String(n).padStart(2, '0'); return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}T${p(x.getHours())}:${p(x.getMinutes())}`; };
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const isLate = t => t.planned_finish && !['verified', 'approved', 'live', 'cancelled', 'submitted'].includes(t.status) && new Date(t.planned_finish) < new Date();
@@ -233,7 +236,7 @@ window.addEventListener('unhandledrejection', e => toast('Error: ' + (e.reason?.
 
 /* ---------- shell & routing ---------- */
 const NAV = [
-  ['dashboard', '◧', 'Dashboard'], ['overview', '▥', 'Team Overview'], ['assistant', '✦', 'Assistant'], ['projects', '▤', 'Projects'], ['tasks', '☑', 'Tasks'],
+  ['dashboard', '◧', 'Dashboard'], ['reports', '◉', 'Daily Reports'], ['overview', '▥', 'Team Overview'], ['assistant', '✦', 'Assistant'], ['projects', '▤', 'Projects'], ['tasks', '☑', 'Tasks'],
   ['approvals', '⚑', 'Approvals'], ['departments', '▦', 'Departments'], ['team', '☺', 'Team'], ['knowledge', '❖', 'Skills & Knowledge'],
   ['clients', '▶', 'Client Orders'], ['purchase', '₹', 'Purchase'], ['hr', '♥', 'HR'],
 ];
@@ -287,7 +290,8 @@ ROUTES.dashboard = async el => {
   const weekAgo = new Date(now - 7 * 864e5).toISOString();
   const month = new Date(); month.setDate(1);
   const monthStart = month.toISOString().slice(0, 10);
-  const [approvals, tasks, costs, budgets, wf, products, probation] = await Promise.all([
+  const todayIst = new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10);
+  const [approvals, tasks, costs, budgets, wf, products, probation, todayReports] = await Promise.all([
     run(sb.from('gg_approvals').select('*').eq('status', 'pending').order('created_at')),
     run(sb.from('gg_tasks').select('id,title,status,department_id,assignee_member_id,due_at,planned_finish,blocked_reason,completed_at,priority')),
     run(sb.from('gg_cost_entries').select('category,amount').gte('incurred_on', monthStart)),
@@ -295,6 +299,7 @@ ROUTES.dashboard = async el => {
     run(sb.from('gg_workflows').select('id,name').eq('name', 'New Product Launch').maybeSingle()),
     run(sb.from('gg_products').select('current_step_id,status').in('status', ['planned', 'in_progress', 'blocked'])),
     run(sb.from('gg_agent_probation').select('id').eq('status', 'in_progress')),
+    run(sb.from('gg_dept_reports').select('id,status,needs_ceo').eq('report_date', todayIst)),
   ]);
   const steps = wf ? await run(sb.from('gg_workflow_steps').select('*').eq('workflow_id', wf.id).order('step_order')) : [];
   const done = ['verified', 'approved', 'live', 'cancelled'];
@@ -321,6 +326,7 @@ ROUTES.dashboard = async el => {
   ${head(`${greet}, ${me?.full_name || 'CEO'}`, new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' }), `<a class="btn" href="#/projects">+ New project</a>`)}
   <div class="stack">
     ${assistantBar()}
+    ${isCEO() ? `<div class="card clickable" onclick="location.hash='#/reports'" style="display:flex;align-items:center;gap:14px"><div class="ico" style="width:40px;height:40px;border-radius:10px;display:grid;place-items:center;background:var(--accent-soft)">◉</div><div class="grow"><b>Today's department reports</b><div class="small muted">${todayReports.length} of ${reportDepts().length} departments reported${todayReports.filter(r => r.needs_ceo).length ? ` · <span style="color:var(--bad);font-weight:600">${todayReports.filter(r => r.needs_ceo).length} need your decision</span>` : ''}${todayReports.filter(r => r.status !== 'on_track').length ? ` · ${todayReports.filter(r => r.status !== 'on_track').length} need attention` : ''}</div></div><span class="small">Open →</span></div>` : ''}
     <div class="grid g4">
       <div class="card stat ${approvals.length ? 'urgent' : ''}" onclick="location.hash='#/approvals'"><div class="ico" style="background:var(--warn-soft)">⚑</div><div><div class="num">${approvals.length}</div><div class="muted">Decisions waiting for you</div></div></div>
       <div class="card stat" onclick="location.hash='#/tasks'"><div class="ico" style="background:var(--info-soft)">▶</div><div><div class="num">${inProgress}</div><div class="muted">Tasks in progress · ${open.length} open</div></div></div>
@@ -751,17 +757,18 @@ async function openTask(id) {
   const mine = t.assignee_member_id && t.assignee_member_id === myId();
   const canWork = mine || managesDept(t.department_id);
   const isMgrHere = managesDept(t.department_id);
+  const reviewer = isMgrHere && !ceoLeavesReview(t.department_id);
   const agentTask = S.core.member[t.assignee_member_id]?.member_type === 'ai_agent';
   const actions = [];
   const st = t.status;
   if (canWork && st === 'planned') actions.push(['in_progress', 'Start', 'primary']);
   if (canWork && st === 'in_progress') actions.push(['submitted', 'Submit for review', 'primary']);
-  if (isMgrHere && st === 'submitted') { actions.push(['verified', 'Verify', 'good']); actions.push(['in_progress', 'Send back', '']); }
-  if (isMgrHere && st === 'verified') actions.push(['approved', 'Approve', 'good']);
-  if (isMgrHere && st === 'approved') actions.push(['live', 'Mark live', 'good']);
+  if (reviewer && st === 'submitted') { actions.push(['verified', 'Verify', 'good']); actions.push(['in_progress', 'Send back', '']); }
+  if (reviewer && st === 'verified') actions.push(['approved', 'Approve', 'good']);
+  if (reviewer && st === 'approved') actions.push(['live', 'Mark live', 'good']);
   if (canWork && st === 'blocked') actions.push(['in_progress', 'Unblock', 'primary']);
   if (canWork && ['planned', 'in_progress', 'submitted'].includes(st)) actions.push(['blocked', 'Blocked', 'bad']);
-  if (isMgrHere && !['live', 'cancelled', 'failed'].includes(st)) actions.push(['failed', 'Failed', 'bad']);
+  if (reviewer && !['live', 'cancelled', 'failed'].includes(st)) actions.push(['failed', 'Failed', 'bad']);
   const needsEvidence = s => ['verified', 'approved', 'live'].includes(s) && !evidence.length;
 
   const m = modal(t.title, `
@@ -780,6 +787,7 @@ async function openTask(id) {
     <div class="row">${actions.map(([s, l, k]) => `<button type="button" class="btn sm ${k}" data-to="${s}" ${needsEvidence(s) ? 'disabled title="Add evidence first"' : ''}>${esc(l)}</button>`).join('')}
       ${mine && !['verified', 'approved', 'live'].includes(st) ? '<button type="button" class="btn sm bad" id="decline">Decline task</button>' : ''}
       ${isMgrHere ? '<button type="button" class="btn sm" id="reassign">Reassign</button>' : ''}</div>
+    ${ceoLeavesReview(t.department_id) && ['submitted', 'verified', 'approved'].includes(st) ? `<div class="notice info small" style="margin:10px 0">Reviewed by ${esc(memberName(deptManager(t.department_id)))}. The result reaches you in the <a href="#/reports">daily report</a>.</div>` : ''}
     ${actions.some(([s]) => needsEvidence(s)) ? '<p class="small muted">Verifying needs evidence: an output file, a check result or a live link.</p>' : ''}
     ${st === 'in_progress' ? `<div class="section-label">Progress</div><div class="row"><input type="range" id="prog" min="0" max="100" step="10" value="${t.progress_pct}" style="flex:1" ${canWork ? '' : 'disabled'}><b id="progVal" style="width:44px;text-align:right">${t.progress_pct}%</b>${canWork ? '<button type="button" class="btn sm" id="progSave">Save</button>' : ''}</div>` : ''}
     ${t.score_quality != null ? `<div class="section-label">Scores</div><div class="score-row"><div><small>Quality</small><b>${t.score_quality} ★</b></div><div><small>Effort</small><b>${t.score_effort} ★</b></div><div><small>On time</small><b>${t.score_on_time != null ? t.score_on_time + ' ★' : '—'}</b></div><div><small>Overall</small><b>${fmtScore(t.score_overall)}</b></div></div>${t.score_comment ? `<p class="small">“${esc(t.score_comment)}” <span class="muted">· ${esc(memberName(t.scored_by_member_id))}</span></p>` : ''}` : ''}
@@ -1413,6 +1421,80 @@ function periodRange(p) {
   else if (p === 'month') from = new Date(d.getFullYear(), d.getMonth(), 1);
   else { from = new Date(d); from.setDate(d.getDate() - 29); }
   return { from, to: d };
+}
+/* ---------- Daily Reports: managers report, the CEO reads the overview ---------- */
+const reportDepts = () => S.core.departments.filter(d => d.status !== 'deactivated' && d.group_name !== 'executive');
+const istToday = () => new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10);
+const shiftDay = (ymdStr, n) => { const d = new Date(ymdStr + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const REPORT_STATUS = { on_track: ['On track', 'good'], attention: ['Needs attention', 'warn'], off_track: ['Off track', 'bad'] };
+ROUTES.reports = async el => {
+  const day = sessionStorage.getItem('ggRepDay') || istToday();
+  const depts = reportDepts().filter(d => isCEO() || isHR() || S.myDepts.includes(d.id));
+  const reports = await run(sb.from('gg_dept_reports').select('*').eq('report_date', day));
+  const byDept = Object.fromEntries(reports.map(r => [r.department_id, r]));
+  const needs = reports.filter(r => r.needs_ceo);
+  const sum = k => reports.reduce((a, r) => a + (r[k] || 0), 0);
+  const isToday = day === istToday();
+  const dayText = new Date(day + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
+  const card = d => {
+    const r = byDept[d.id]; const mgr = deptManager(d.id);
+    const canWrite = managesDept(d.id) && !ceoLeavesReview(d.id);
+    if (!r) return `<div class="card"><div class="card-head"><h2 style="font-size:15px">${esc(d.name)}</h2><div class="spacer"></div><span class="pill">No report yet</span></div>
+      <div class="small muted">Manager: ${mgr ? esc(memberName(mgr)) : 'none — fill the manager seat'}</div>
+      ${canWrite ? `<button class="btn sm primary" data-write="${d.id}" style="margin-top:10px">Write report</button>` : ''}</div>`;
+    const [stTxt, stK] = REPORT_STATUS[r.status] || [label(r.status), ''];
+    return `<div class="card"><div class="card-head"><h2 style="font-size:15px">${esc(d.name)}</h2><div class="spacer"></div><span class="pill ${stK}">${stTxt}</span></div>
+      <p style="margin:0 0 10px">${esc(r.summary)}</p>
+      <div class="row small" style="gap:14px;margin-bottom:8px"><span>✓ <b>${r.done_count}</b> done</span><span>▶ <b>${r.in_progress_count}</b> in progress</span><span style="${r.late_count ? 'color:var(--bad)' : ''}">⏱ <b>${r.late_count}</b> late</span><span style="${r.blocked_count ? 'color:var(--bad)' : ''}">⛔ <b>${r.blocked_count}</b> blocked</span></div>
+      ${r.highlights ? `<div class="small"><b>Highlights:</b> ${esc(r.highlights)}</div>` : ''}
+      ${r.problems ? `<div class="small" style="margin-top:4px"><b>Problems:</b> ${esc(r.problems)}</div>` : ''}
+      ${r.needs_ceo ? `<div class="notice small" style="margin-top:8px"><b>Needs your decision:</b> ${esc(r.needs_ceo)}</div>` : ''}
+      <div class="row small muted" style="margin-top:10px">${esc(memberName(r.manager_member_id))} · ${fmtTime(r.created_at)}<div class="spacer"></div><a href="#/department/${d.id}">Details →</a>${canWrite ? ` · <a href="#" data-write="${d.id}">Edit</a>` : ''}</div></div>`;
+  };
+  el.innerHTML = `${head('Daily Reports', '', `
+    <button class="btn" id="prevDay">‹</button><button class="btn ${isToday ? 'primary' : ''}" id="today">Today</button><button class="btn" id="nextDay" ${isToday ? 'disabled' : ''}>›</button>`)}
+  <div class="stack">
+    <p class="muted" style="margin:0">${esc(dayText)} · Each department manager sends one short report a day. Open a department only when you need the details.</p>
+    <div class="grid g4">
+      <div class="card stat" style="cursor:default"><div class="ico" style="background:var(--accent-soft)">◉</div><div><div class="num">${reports.length}/${depts.length}</div><div class="muted">Departments reported</div></div></div>
+      <div class="card stat" style="cursor:default"><div class="ico" style="background:var(--good-soft)">✓</div><div><div class="num">${sum('done_count')}</div><div class="muted">Tasks done</div></div></div>
+      <div class="card stat" style="cursor:default"><div class="ico" style="background:var(--bad-soft)">!</div><div><div class="num">${sum('late_count') + sum('blocked_count')}</div><div class="muted">Late or blocked</div></div></div>
+      <div class="card stat ${needs.length ? 'urgent' : ''}" style="cursor:default"><div class="ico" style="background:var(--warn-soft)">⚑</div><div><div class="num">${needs.length}</div><div class="muted">Need your decision</div></div></div>
+    </div>
+    ${needs.length ? `<div class="card"><div class="card-head"><h2>Needs your decision</h2><div class="spacer"></div><a href="#/approvals" class="small">Approvals →</a></div><div class="list">${needs.map(r => `<div class="item"><div class="grow"><div class="title">${esc(deptName(r.department_id))}</div><div class="small">${esc(r.needs_ceo)}</div></div></div>`).join('')}</div></div>` : ''}
+    <div class="grid g2">${depts.map(card).join('') || '<div class="empty">No departments to show.</div>'}</div>
+  </div>`;
+  const go = d => { sessionStorage.setItem('ggRepDay', d); rerender(); };
+  $('#prevDay', el).onclick = () => go(shiftDay(day, -1));
+  $('#nextDay', el).onclick = () => go(shiftDay(day, 1));
+  $('#today', el).onclick = () => { sessionStorage.removeItem('ggRepDay'); rerender(); };
+  $$('[data-write]', el).forEach(b => b.onclick = e => { e.preventDefault(); writeReport(b.dataset.write, day, byDept[b.dataset.write]); });
+};
+async function writeReport(deptId, day, existing) {
+  let r = existing;
+  if (!r) {
+    const tasks = await run(sb.from('gg_tasks').select('status,planned_finish,completed_at').eq('department_id', deptId).neq('status', 'cancelled'));
+    const done = tasks.filter(t => t.completed_at && t.completed_at.slice(0, 10) === day).length;
+    r = { status: 'on_track', done_count: done, in_progress_count: tasks.filter(t => t.status === 'in_progress').length,
+      late_count: tasks.filter(isLate).length, blocked_count: tasks.filter(t => t.status === 'blocked').length };
+  }
+  modal(`Daily report · ${deptName(deptId)}`, fields([
+    { name: 'status', label: 'How is the department doing?', type: 'select', empty: false, value: r.status, options: Object.entries(REPORT_STATUS).map(([v, [l]]) => ({ value: v, label: l })) },
+    { name: 'summary', label: 'Summary for the CEO', type: 'textarea', rows: 3, required: true, value: r.summary || '', hint: '2–3 lines: what the team did today and the result' },
+    { name: 'done_count', label: 'Tasks done', type: 'number', value: r.done_count },
+    { name: 'in_progress_count', label: 'In progress', type: 'number', value: r.in_progress_count },
+    { name: 'late_count', label: 'Late', type: 'number', value: r.late_count },
+    { name: 'blocked_count', label: 'Blocked', type: 'number', value: r.blocked_count },
+    { name: 'highlights', label: 'Highlights', type: 'textarea', rows: 2, value: r.highlights || '' },
+    { name: 'problems', label: 'Problems', type: 'textarea', rows: 2, value: r.problems || '' },
+    { name: 'needs_ceo', label: 'Needs the CEO’s decision', type: 'textarea', rows: 2, value: r.needs_ceo || '', hint: 'Leave empty if nothing' },
+  ]), { submitLabel: 'Send to CEO', onSubmit: async v => {
+    const row = { ...v, department_id: deptId, report_date: day, manager_member_id: myId() };
+    ['done_count', 'in_progress_count', 'late_count', 'blocked_count'].forEach(k => row[k] = +row[k] || 0);
+    ['highlights', 'problems', 'needs_ceo'].forEach(k => row[k] = row[k] || null);
+    await run(sb.from('gg_dept_reports').upsert(row, { onConflict: 'department_id,report_date' }));
+    toast('Report sent'); rerender();
+  } });
 }
 const hrs = v => v == null ? '—' : `${Number(v).toFixed(1)} h`;
 ROUTES.overview = async el => {
