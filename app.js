@@ -1473,20 +1473,24 @@ async function openFolder(f) {
 
 function routeCard(rules, deptId) {
   const R = S.core.role;
-  const mine = rules.filter(r => R[r.from_role_id]?.department_id === deptId || R[r.to_role_id]?.department_id === deptId);
-  if (!mine.length) return '';
-  // build chains from rules
   const byFrom = Object.fromEntries(rules.map(r => [r.from_role_id, r]));
   const targets = new Set(rules.map(r => r.to_role_id));
-  const starts = [...new Set(mine.map(r => r.from_role_id))].filter(f => !targets.has(f) || !rules.some(x => x.to_role_id === f));
-  const chains = (starts.length ? starts : [mine[0].from_role_id]).map(start => {
+  const starts = [...new Set(rules.map(r => r.from_role_id))].filter(f => !targets.has(f));
+  const chains = starts.map(start => {
     const steps = [start]; let cur = start, guard = 0;
-    while (byFrom[cur] && guard++ < 10) { steps.push(byFrom[cur].to_role_id); cur = byFrom[cur].to_role_id; }
+    while (byFrom[cur] && guard++ < 15) { steps.push(byFrom[cur].to_role_id); cur = byFrom[cur].to_role_id; }
     return steps;
-  });
+  }).filter(c => c.some(rid => R[rid]?.department_id === deptId));
+  if (!chains.length) return '';
+  const short = t => (t || '?').replace("Sandy's World – ", '').replace(' Agent', '');
   return `<div class="card"><div class="card-head"><h2>Work route</h2><span class="muted small">Finished work moves to the next seat automatically</span></div>
-    ${chains.map(c => `<div class="route">${c.map((rid, i) => `<div class="route-step ${R[rid]?.department_id === deptId ? 'here' : ''}"><b>${esc(R[rid]?.title || '?')}</b><small>${esc(deptName(R[rid]?.department_id))}</small></div>${i < c.length - 1 ? `<div class="route-arrow">→<small>${esc(byFrom[rid]?.kind === 'check' ? 'check' : byFrom[rid]?.title_prefix || '')}</small></div>` : '<div class="route-arrow">→</div><div class="route-step end"><b>CEO approval</b><small>Decision inbox</small></div>'}`).join('')}</div>`).join('')}
-    <p class="small muted" style="margin:10px 0 0">If QC finds problems, the work goes back to the writer with the fixes. Only the last step comes to your Decision inbox.</p></div>`;
+    ${chains.map(c => `<div class="route" style="margin-bottom:12px">${c.map((rid, i) => {
+      const rule = byFrom[rid];
+      const step = `<div class="route-step ${R[rid]?.department_id === deptId ? 'here' : ''}"><b>${esc(short(R[rid]?.title))}</b><small>${esc(deptName(R[rid]?.department_id))}</small></div>`;
+      if (i < c.length - 1) return step + `<div class="route-arrow ${rule.after_approval ? 'gate' : ''}">→<small>${rule.after_approval ? '✋ your OK' : esc(rule.title_prefix)}</small></div>`;
+      return step + '<div class="route-arrow">→</div><div class="route-step end"><b>CEO approval</b><small>Decision inbox</small></div>';
+    }).join('')}</div>`).join('')}
+    <p class="small muted" style="margin:4px 0 0">✋ = the next step starts only after you approve this one. If QC finds problems, the work goes back to the writer with the fixes.</p></div>`;
 }
 
 boot();

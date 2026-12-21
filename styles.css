@@ -239,3 +239,4 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
 .route-step.end { border-color: var(--good); background: var(--good-soft); }
 .route-arrow { color: var(--muted); font-size: 18px; text-align: center; line-height: 1; }
 .route-arrow small { display: block; font-size: 11px; }
+.route-arrow.gate { color: var(--warn, #b45309); font-weight: 600; }
