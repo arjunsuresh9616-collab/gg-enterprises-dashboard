@@ -4,7 +4,7 @@ const SUPABASE_URL = 'https://nnbfsrptiqfqaifmvyfh.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_GmfAU0c1bOUEkznAIHVifg_31kbV6I5'; // publishable key: safe in the browser
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
-const S = { session: null, appUser: null, core: null, bootedFor: undefined };
+const S = { session: null, appUser: null, core: null, bootedFor: undefined, myDepts: [], myMemberDepts: [] };
 
 /* ---------- small helpers ---------- */
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -20,6 +20,13 @@ const isCEO = () => S.appUser?.app_role === 'ceo';
 const isMgr = () => ['ceo', 'manager'].includes(S.appUser?.app_role);
 const isHR = () => ['ceo', 'hr'].includes(S.appUser?.app_role);
 const isPeopleAdmin = () => ['ceo', 'manager', 'hr'].includes(S.appUser?.app_role);
+const managesDept = id => isCEO() || S.myDepts.includes(id);
+const canCreateTasks = () => isCEO() || S.myDepts.length > 0;
+const toLocalInput = d => { const x = d ? new Date(d) : new Date(); const p = n => String(n).padStart(2, '0'); return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}T${p(x.getHours())}:${p(x.getMinutes())}`; };
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const isLate = t => t.planned_finish && !['verified', 'approved', 'live', 'cancelled', 'submitted'].includes(t.status) && new Date(t.planned_finish) < new Date();
+const fmtScore = v => v == null ? '—' : `${Number(v).toFixed(1)} ★`;
+const progressBar = (p, warn = false) => `<div class="bar ${warn ? 'warn' : ''}" style="margin-top:6px"><i style="width:${p || 0}%"></i></div>`;
 const myId = () => S.appUser?.member_id;
 
 function toast(msg, kind = 'ok') {
@@ -207,6 +214,8 @@ async function boot(force = false) {
     if (error) return showLogin('Signed in, but the company data could not be loaded: ' + error.message, 'err');
     if (!au) return showNoAccess(session.user.email);
     S.appUser = au;
+    const [md, mmd] = await Promise.all([sb.rpc('gg_my_dept_ids'), sb.rpc('gg_my_member_dept_ids')]);
+    S.myDepts = md.data || []; S.myMemberDepts = mmd.data || [];
     showApp();
   } catch (err) {
     console.error(err);
@@ -224,7 +233,7 @@ window.addEventListener('unhandledrejection', e => toast('Error: ' + (e.reason?.
 
 /* ---------- shell & routing ---------- */
 const NAV = [
-  ['dashboard', '◧', 'Dashboard'], ['assistant', '✦', 'Assistant'], ['projects', '▤', 'Projects'], ['tasks', '☑', 'Tasks'],
+  ['dashboard', '◧', 'Dashboard'], ['overview', '▥', 'Team Overview'], ['assistant', '✦', 'Assistant'], ['projects', '▤', 'Projects'], ['tasks', '☑', 'Tasks'],
   ['approvals', '⚑', 'Approvals'], ['departments', '▦', 'Departments'], ['team', '☺', 'Team'], ['knowledge', '❖', 'Skills & Knowledge'],
   ['purchase', '₹', 'Purchase'], ['hr', '♥', 'HR'],
 ];
@@ -280,7 +289,7 @@ ROUTES.dashboard = async el => {
   const monthStart = month.toISOString().slice(0, 10);
   const [approvals, tasks, costs, budgets, wf, products, probation] = await Promise.all([
     run(sb.from('gg_approvals').select('*').eq('status', 'pending').order('created_at')),
-    run(sb.from('gg_tasks').select('id,title,status,department_id,assignee_member_id,due_at,blocked_reason,completed_at,priority')),
+    run(sb.from('gg_tasks').select('id,title,status,department_id,assignee_member_id,due_at,planned_finish,blocked_reason,completed_at,priority')),
     run(sb.from('gg_cost_entries').select('category,amount').gte('incurred_on', monthStart)),
     run(sb.from('gg_budgets').select('category,amount').eq('month', monthStart)),
     run(sb.from('gg_workflows').select('id,name').eq('name', 'New Product Launch').maybeSingle()),
@@ -291,7 +300,7 @@ ROUTES.dashboard = async el => {
   const done = ['verified', 'approved', 'live', 'cancelled'];
   const open = tasks.filter(t => !done.includes(t.status));
   const inProgress = tasks.filter(t => t.status === 'in_progress').length;
-  const problems = tasks.filter(t => ['blocked', 'failed'].includes(t.status) || (t.due_at && new Date(t.due_at) < now && !done.includes(t.status)));
+  const problems = tasks.filter(t => ['blocked', 'failed'].includes(t.status) || isLate(t) || (t.due_at && new Date(t.due_at) < now && !done.includes(t.status)));
   const doneWeek = tasks.filter(t => t.completed_at && t.completed_at >= weekAgo).length;
   const spent = costs.reduce((s, x) => s + Number(x.amount), 0);
   const budget = budgets.reduce((s, x) => s + Number(x.amount), 0);
@@ -555,7 +564,7 @@ ROUTES.project = async (el, id) => {
     run(sb.from('gg_tasks').select('*').eq('project_id', id).order('created_at')),
   ]);
   const stepName = sid => steps.find(s => s.id === sid)?.name || 'Not started';
-  el.innerHTML = `${head(p.name, '<a href="#/projects">Projects</a> /', isMgr() ? `<button class="btn" id="addTask">+ Task</button><button class="btn primary" id="addProd">+ Add products</button>` : '')}
+  el.innerHTML = `${head(p.name, '<a href="#/projects">Projects</a> /', canCreateTasks() ? `<button class="btn" id="addTask">+ Task</button><button class="btn primary" id="addProd">+ Add products</button>` : '')}
   <div class="stack">
     <div class="card"><dl class="kv"><dt>Status</dt><dd>${pill(p.status)}</dd><dt>Priority</dt><dd>${esc(label(p.priority))}</dd><dt>Due</dt><dd>${fmtDate(p.due_date)}</dd><dt>Batch size</dt><dd>${p.batch_size}</dd>${p.description ? `<dt>Description</dt><dd>${esc(p.description)}</dd>` : ''}</dl></div>
     ${steps.length ? `<div class="card"><div class="card-head"><h2>Where the products are</h2></div><div class="pipe">${steps.map(s => {
@@ -594,26 +603,117 @@ ROUTES.project = async (el, id) => {
 /* ================= TASKS ================= */
 function taskRow(t) {
   return `<div class="item clickable" data-task="${t.id}"><div class="grow"><div class="title">${esc(t.title)}</div>
-    <div class="small muted">${esc(deptName(t.department_id))} · ${esc(memberName(t.assignee_member_id))}${t.due_at ? ' · due ' + fmtDate(t.due_at) : ''}</div></div>${pill(t.status)}</div>`;
+    <div class="small muted">${t.task_type === 'regular' ? '🔁 ' : ''}${esc(deptName(t.department_id))} · ${esc(memberName(t.assignee_member_id))}${t.planned_finish ? ' · finish ' + fmtTime(t.planned_finish) : t.due_at ? ' · due ' + fmtDate(t.due_at) : ''}</div>${t.status === 'in_progress' ? progressBar(t.progress_pct, isLate(t)) : ''}</div>${isLate(t) ? '<span class="pill bad">Late</span>' : ''}${t.score_overall != null ? `<span class="pill accent">${fmtScore(t.score_overall)}</span>` : ''}${pill(t.status)}</div>`;
 }
+const deptChoices = () => S.core.departments.filter(d => d.status !== 'deactivated' && managesDept(d.id));
+const memberChoices = () => activeMembers().map(m => ({ value: m.id, label: `${m.full_name}${m.member_type === 'ai_agent' ? ' (AI)' : ''}` }));
 function newTask(preset = {}) {
-  modal('New task', fields([
-    { name: 'title', label: 'Title', required: true },
+  if (!canCreateTasks()) { toast('Only managers and the CEO can create tasks', 'err'); return; }
+  const m = modal('New task', `<p class="muted" style="margin-top:0">What kind of task is this?</p>
+    <div class="choice-grid">
+      <button type="button" class="choice" data-kind="one"><div class="choice-ic">①</div><b>One-time task</b><span>A single job with its own finish time.</span><small>e.g. Write the Episode 6 story</small></button>
+      <button type="button" class="choice" data-kind="regular"><div class="choice-ic">🔁</div><b>Regular task</b><span>Repeats daily, weekly or monthly. A new copy is created automatically each time.</span><small>e.g. Daily price check</small></button>
+    </div>`);
+  $$('[data-kind]', m.wrap).forEach(b => b.onclick = () => { m.close(); b.dataset.kind === 'one' ? oneTimeForm(preset) : regularForm(preset); });
+}
+function oneTimeForm(preset = {}) {
+  const ds = deptChoices();
+  const due = new Date(); due.setDate(due.getDate() + 1); due.setHours(18, 0, 0, 0);
+  modal('New one-time task', fields([
+    { name: 'title', label: 'What needs to be done', required: true },
     { name: 'objective', label: 'Objective', type: 'textarea', rows: 2 },
-    { name: 'acceptance_criteria', label: 'Acceptance criteria', type: 'textarea', rows: 2, hint: 'How we will know it is done right' },
-    { name: 'department_id', label: 'Department', type: 'select', options: opts(S.core.departments), value: preset.department_id },
-    { name: 'assignee_member_id', label: 'Assign to', type: 'select', options: activeMembers().map(m => ({ value: m.id, label: `${m.full_name}${m.member_type === 'ai_agent' ? ' (AI)' : ''}` })), empty: 'Unassigned' },
-    { name: 'assignment_reason', label: 'Why this person or agent', placeholder: 'e.g. has the skill, low workload' },
+    { name: 'acceptance_criteria', label: 'Done means…', type: 'textarea', rows: 2, hint: 'How the manager will know it is done right' },
+  ]) + `<div class="two">${fields([
+    { name: 'department_id', label: 'Department', type: 'select', required: true, options: opts(ds), value: preset.department_id || (ds.length === 1 ? ds[0].id : ''), empty: ds.length === 1 ? false : '—' },
+    { name: 'assignee_member_id', label: 'Assign to', type: 'select', options: memberChoices(), empty: 'Unassigned' },
+    { name: 'planned_finish', label: 'Planned finish', type: 'datetime-local', required: true, value: toLocalInput(due) },
+    { name: 'estimated_hours', label: 'Estimated hours of work', type: 'number', step: '0.25', min: 0.25, required: true, value: 2 },
     { name: 'priority', label: 'Priority', type: 'select', options: choices(['low', 'medium', 'high', 'urgent']), value: 'medium', empty: false },
-    { name: 'risk_level', label: 'Risk', type: 'select', options: choices(['low', 'medium', 'high']), value: 'low', empty: false },
-    { name: 'due_at', label: 'Due', type: 'date' },
-  ]), {
-    submitLabel: 'Create task', onSubmit: async v => {
-      await run(sb.from('gg_tasks').insert({ ...v, ...preset, assigned_by_member_id: myId() }));
-      if (v.assignee_member_id && v.assignee_member_id !== myId()) {
-        await sb.from('gg_notifications').insert({ recipient_member_id: v.assignee_member_id, kind: 'task_assigned', title: 'New task: ' + v.title, link_type: 'task' });
-      }
+    { name: 'assignment_reason', label: 'Why this person', placeholder: 'e.g. has the skill' },
+  ])}</div>`, {
+    wide: true, submitLabel: 'Create task', onSubmit: async v => {
+      await run(sb.from('gg_tasks').insert({ ...v, ...(preset.project_id ? { project_id: preset.project_id } : {}), task_type: 'one_time', planned_finish: new Date(v.planned_finish).toISOString(), estimated_hours: Number(v.estimated_hours), assigned_by_member_id: myId() }));
+      if (v.assignee_member_id && v.assignee_member_id !== myId()) await sb.from('gg_notifications').insert({ recipient_member_id: v.assignee_member_id, kind: 'task_assigned', title: 'New task: ' + v.title, link_type: 'task' });
       toast('Task created'); rerender();
+    }
+  });
+}
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+function repeatText(r) {
+  if (r.frequency === 'daily') return 'Every working day';
+  if (r.frequency === 'weekly') return 'Every ' + r.weekdays.map(d => DAYS[d - 1]).join(', ');
+  return `Monthly on day ${r.month_day}`;
+}
+function regularForm(preset = {}) {
+  const ds = deptChoices();
+  const m = modal('New regular task', fields([
+    { name: 'title', label: 'What needs to be done each time', required: true, placeholder: 'e.g. Daily price check on Amazon' },
+    { name: 'objective', label: 'Objective', type: 'textarea', rows: 2 },
+    { name: 'acceptance_criteria', label: 'Done means…', type: 'textarea', rows: 2 },
+  ]) + `<div class="two">${fields([
+    { name: 'department_id', label: 'Department', type: 'select', required: true, options: opts(ds), value: preset.department_id || (ds.length === 1 ? ds[0].id : ''), empty: ds.length === 1 ? false : '—' },
+    { name: 'assignee_member_id', label: 'Assign to', type: 'select', required: true, options: memberChoices() },
+    { name: 'frequency', label: 'Repeats', type: 'select', options: [{ value: 'daily', label: 'Every working day' }, { value: 'weekly', label: 'Weekly, on chosen days' }, { value: 'monthly', label: 'Monthly, on a date' }], value: 'daily', empty: false },
+    { name: 'due_time', label: 'Finish by (time of day)', type: 'time', value: '18:00', required: true },
+  ])}</div>
+  <div class="field wk" hidden><span>On these days</span><div class="row">${DAYS.map((d, i) => `<label class="daypick"><input type="checkbox" name="wd_${i + 1}"> ${d}</label>`).join('')}</div></div>
+  <div class="wk-md" hidden>${field({ name: 'month_day', label: 'Day of the month', type: 'number', min: 1, value: 1, hint: 'If the month is shorter, it runs on the last day' })}</div>
+  <div class="two">${fields([
+    { name: 'estimated_hours', label: 'Cycle time (estimated hours each time)', type: 'number', step: '0.25', min: 0.25, required: true, value: 1 },
+    { name: 'priority', label: 'Priority', type: 'select', options: choices(['low', 'medium', 'high', 'urgent']), value: 'medium', empty: false },
+    { name: 'start_date', label: 'Starts on', type: 'date', required: true, value: ymd(new Date()) },
+    { name: 'end_date', label: 'Ends on (optional)', type: 'date' },
+  ])}</div>`, {
+    wide: true, submitLabel: 'Create regular task', onSubmit: async v => {
+      const weekdays = DAYS.map((_, i) => i + 1).filter(n => v['wd_' + n]);
+      if (v.frequency === 'weekly' && !weekdays.length) { toast('Pick at least one day', 'err'); return false; }
+      const row = { title: v.title, objective: v.objective, acceptance_criteria: v.acceptance_criteria, department_id: v.department_id, assignee_member_id: v.assignee_member_id, created_by_member_id: myId(), frequency: v.frequency, weekdays: v.frequency === 'weekly' ? weekdays : [], month_day: v.frequency === 'monthly' ? Math.min(31, Math.max(1, Number(v.month_day || 1))) : null, due_time: v.due_time, estimated_hours: Number(v.estimated_hours), priority: v.priority, start_date: v.start_date, end_date: v.end_date };
+      await run(sb.from('gg_recurring_tasks').insert(row));
+      const { data: n } = await sb.rpc('gg_generate_regular_tasks');
+      toast(n ? "Regular task created. Today's copy is ready." : 'Regular task created. The first copy appears on its first due day.'); rerender();
+    }
+  });
+  const sel = $('select[name=frequency]', m.wrap);
+  const sync = () => { $('.wk', m.wrap).hidden = sel.value !== 'weekly'; $('.wk-md', m.wrap).hidden = sel.value !== 'monthly'; };
+  sel.onchange = sync; sync();
+}
+function stars(name, value = 0) {
+  return `<div class="stars" data-name="${name}">${[1, 2, 3, 4, 5].map(i => `<button type="button" class="star ${i <= value ? 'on' : ''}" data-v="${i}" aria-label="${i} of 5">★</button>`).join('')}<input type="hidden" name="${name}" value="${value || ''}"><span class="star-label small muted"></span></div>`;
+}
+const STAR_WORDS = ['', 'Poor', 'Below expectations', 'Good', 'Very good', 'Excellent'];
+function wireStars(root) {
+  $$('.stars', root).forEach(s => $$('.star', s).forEach(b => b.onclick = () => {
+    const v = +b.dataset.v; $('input', s).value = v; $('.star-label', s).textContent = STAR_WORDS[v];
+    $$('.star', s).forEach(x => x.classList.toggle('on', +x.dataset.v <= v));
+  }));
+}
+function scoreModal(t, onDone) {
+  const ot = !t.planned_finish ? 'No planned finish was set, so On time is not scored.'
+    : `On time is scored automatically: planned finish ${fmtTime(t.planned_finish)}, submitted ${fmtTime(t.submitted_at || new Date())}.`;
+  const m = modal('Verify & score: ' + t.title, `
+    <div class="field"><span>Quality: how good is the result?</span>${stars('q')}</div>
+    <div class="field"><span>Effort: how much care and work went in?</span>${stars('e')}</div>
+    ${field({ name: 'comment', label: 'Comment', type: 'textarea', rows: 2, hint: 'Needed if you give 1 or 2 stars. The person sees their scores.' })}
+    <div class="notice info small">${esc(ot)}</div>`, {
+    submitLabel: 'Verify & save scores', onSubmit: async v => {
+      if (!v.q || !v.e) { toast('Give both Quality and Effort', 'err'); return false; }
+      if ((+v.q <= 2 || +v.e <= 2) && !v.comment) { toast('A score of 1 or 2 needs a comment', 'err'); return false; }
+      await run(sb.from('gg_tasks').update({ status: 'verified', score_quality: +v.q, score_effort: +v.e, score_comment: v.comment }).eq('id', t.id));
+      if (onDone) await onDone();
+      toast('Verified and scored'); rerender();
+    }
+  });
+  wireStars(m.wrap);
+}
+function startModal(t) {
+  const fin = t.planned_finish ? new Date(t.planned_finish) : new Date(Date.now() + (Number(t.estimated_hours) || 2) * 3600e3);
+  modal('Start: ' + t.title, fields([
+    { name: 'planned_finish', label: 'I will finish by', type: 'datetime-local', required: true, value: toLocalInput(fin) },
+    { name: 'estimated_hours', label: 'Estimated hours of work', type: 'number', step: '0.25', min: 0.25, required: true, value: t.estimated_hours || '' },
+  ]) + '<p class="small muted">On time is scored automatically against this finish time.</p>', {
+    submitLabel: 'Start task', onSubmit: async v => {
+      await run(sb.from('gg_tasks').update({ status: 'in_progress', planned_finish: new Date(v.planned_finish).toISOString(), estimated_hours: Number(v.estimated_hours), blocked_reason: null }).eq('id', t.id));
+      toast('Started'); rerender();
     }
   });
 }
@@ -625,12 +725,13 @@ ROUTES.tasks = async el => {
   const fMine = sessionStorage.getItem('ggTaskMine') === '1';
   const shown = tasks.filter(t => t.status !== 'cancelled' && (!fDept || t.department_id === fDept) && (!fMine || t.assignee_member_id === myId()));
   el.innerHTML = `${head('Tasks', '', `<select id="fDept" style="width:auto"><option value="">All departments</option>${S.core.departments.map(d => `<option value="${d.id}" ${d.id === fDept ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
-    <label class="row small"><input type="checkbox" id="fMine" style="width:auto" ${fMine ? 'checked' : ''}> Only mine</label>${isMgr() ? '<button class="btn primary" id="newT">+ New task</button>' : ''}`)}
+    <label class="row small"><input type="checkbox" id="fMine" style="width:auto" ${fMine ? 'checked' : ''}> Only mine</label>${canCreateTasks() ? '<button class="btn primary" id="newT">+ New task</button>' : ''}`)}
   <div class="board">${cols.map(([k, t]) => {
     const ts = shown.filter(x => bucket(x) === k);
     return `<div class="col"><h4>${t}<span>${ts.length}</span></h4>${ts.map(x => `<div class="tcard" data-task="${x.id}"><div class="title">${esc(x.title)}</div>
       <div class="meta">${pill(x.status)}${x.priority === 'urgent' || x.priority === 'high' ? `<span class="pill bad">${esc(label(x.priority))}</span>` : ''}<span>${esc(deptName(x.department_id))}</span></div>
-      <div class="meta" style="margin-top:6px">👤 ${esc(memberName(x.assignee_member_id))}${x.due_at ? ` · ${fmtDate(x.due_at)}` : ''}</div></div>`).join('') || '<div class="small muted" style="padding:6px">Nothing here</div>'}</div>`;
+      <div class="meta" style="margin-top:6px">${x.task_type === 'regular' ? '🔁 ' : ''}👤 ${esc(memberName(x.assignee_member_id))}${x.planned_finish ? ` · ${fmtTime(x.planned_finish)}` : x.due_at ? ` · ${fmtDate(x.due_at)}` : ''}${isLate(x) ? ' <span class="pill bad">Late</span>' : ''}</div>
+      ${x.status === 'in_progress' ? progressBar(x.progress_pct, isLate(x)) + `<div class="small muted">${x.progress_pct}% done</div>` : ''}${x.score_overall != null ? `<div class="small" style="margin-top:4px">${fmtScore(x.score_overall)}</div>` : ''}</div>`).join('') || '<div class="small muted" style="padding:6px">Nothing here</div>'}</div>`;
   }).join('')}</div>`;
   $('#fDept', el).onchange = e => { sessionStorage.setItem('ggTaskDept', e.target.value); rerender(); };
   $('#fMine', el).onchange = e => { sessionStorage.setItem('ggTaskMine', e.target.checked ? '1' : ''); rerender(); };
@@ -647,17 +748,19 @@ async function openTask(id) {
     run(sb.from('gg_task_outputs').select('*').eq('task_id', id).order('created_at', { ascending: false })),
   ]);
   const mine = t.assignee_member_id && t.assignee_member_id === myId();
-  const canWork = mine || isMgr();
+  const canWork = mine || managesDept(t.department_id);
+  const isMgrHere = managesDept(t.department_id);
+  const agentTask = S.core.member[t.assignee_member_id]?.member_type === 'ai_agent';
   const actions = [];
   const st = t.status;
   if (canWork && st === 'planned') actions.push(['in_progress', 'Start', 'primary']);
   if (canWork && st === 'in_progress') actions.push(['submitted', 'Submit for review', 'primary']);
-  if (isMgr() && st === 'submitted') { actions.push(['verified', 'Verify', 'good']); actions.push(['in_progress', 'Send back', '']); }
-  if (isMgr() && st === 'verified') actions.push(['approved', 'Approve', 'good']);
-  if (isMgr() && st === 'approved') actions.push(['live', 'Mark live', 'good']);
+  if (isMgrHere && st === 'submitted') { actions.push(['verified', 'Verify', 'good']); actions.push(['in_progress', 'Send back', '']); }
+  if (isMgrHere && st === 'verified') actions.push(['approved', 'Approve', 'good']);
+  if (isMgrHere && st === 'approved') actions.push(['live', 'Mark live', 'good']);
   if (canWork && st === 'blocked') actions.push(['in_progress', 'Unblock', 'primary']);
   if (canWork && ['planned', 'in_progress', 'submitted'].includes(st)) actions.push(['blocked', 'Blocked', 'bad']);
-  if (isMgr() && !['live', 'cancelled', 'failed'].includes(st)) actions.push(['failed', 'Failed', 'bad']);
+  if (isMgrHere && !['live', 'cancelled', 'failed'].includes(st)) actions.push(['failed', 'Failed', 'bad']);
   const needsEvidence = s => ['verified', 'approved', 'live'].includes(s) && !evidence.length;
 
   const m = modal(t.title, `
@@ -665,7 +768,9 @@ async function openTask(id) {
     <dl class="kv">
       <dt>Department</dt><dd>${esc(deptName(t.department_id))}</dd>
       <dt>Assigned to</dt><dd>${esc(memberName(t.assignee_member_id))}${t.assignment_reason ? ` <span class="muted small">— ${esc(t.assignment_reason)}</span>` : ''}</dd>
-      <dt>Due</dt><dd>${fmtDate(t.due_at)}</dd>
+      <dt>Type</dt><dd>${t.task_type === 'regular' ? '🔁 Regular task' : 'One-time task'}</dd>
+      <dt>Planned finish</dt><dd>${t.planned_finish ? fmtTime(t.planned_finish) : `<span class="muted">${st === 'planned' ? 'Set when the task starts' : 'Not set'}</span>`}${isLate(t) ? ' <span class="pill bad">Late</span>' : ''}${t.estimated_hours ? ` <span class="muted small">· ${t.estimated_hours} h estimated</span>` : ''}</dd>
+      ${t.started_at ? `<dt>Started</dt><dd>${fmtTime(t.started_at)}${t.submitted_at ? ` · submitted ${fmtTime(t.submitted_at)}` : ''}</dd>` : ''}
       ${t.objective ? `<dt>Objective</dt><dd>${esc(t.objective)}</dd>` : ''}
       ${t.deliverables ? `<dt>Deliverables</dt><dd>${esc(t.deliverables)}</dd>` : ''}
       ${t.acceptance_criteria ? `<dt>Acceptance</dt><dd>${esc(t.acceptance_criteria)}</dd>` : ''}
@@ -673,8 +778,10 @@ async function openTask(id) {
     </dl>
     <div class="row">${actions.map(([s, l, k]) => `<button type="button" class="btn sm ${k}" data-to="${s}" ${needsEvidence(s) ? 'disabled title="Add evidence first"' : ''}>${esc(l)}</button>`).join('')}
       ${mine && !['verified', 'approved', 'live'].includes(st) ? '<button type="button" class="btn sm bad" id="decline">Decline task</button>' : ''}
-      ${isMgr() ? '<button type="button" class="btn sm" id="reassign">Reassign</button>' : ''}</div>
+      ${isMgrHere ? '<button type="button" class="btn sm" id="reassign">Reassign</button>' : ''}</div>
     ${actions.some(([s]) => needsEvidence(s)) ? '<p class="small muted">Verifying needs evidence: an output file, a check result or a live link.</p>' : ''}
+    ${st === 'in_progress' ? `<div class="section-label">Progress</div><div class="row"><input type="range" id="prog" min="0" max="100" step="10" value="${t.progress_pct}" style="flex:1" ${canWork ? '' : 'disabled'}><b id="progVal" style="width:44px;text-align:right">${t.progress_pct}%</b>${canWork ? '<button type="button" class="btn sm" id="progSave">Save</button>' : ''}</div>` : ''}
+    ${t.score_quality != null ? `<div class="section-label">Scores</div><div class="score-row"><div><small>Quality</small><b>${t.score_quality} ★</b></div><div><small>Effort</small><b>${t.score_effort} ★</b></div><div><small>On time</small><b>${t.score_on_time != null ? t.score_on_time + ' ★' : '—'}</b></div><div><small>Overall</small><b>${fmtScore(t.score_overall)}</b></div></div>${t.score_comment ? `<p class="small">“${esc(t.score_comment)}” <span class="muted">· ${esc(memberName(t.scored_by_member_id))}</span></p>` : ''}` : ''}
     ${outputs.length ? `<div class="section-label">Agent output</div>${outputs.map(o => `<div class="card" style="background:#fbfaff;margin-bottom:8px">${o.title ? `<b>${esc(o.title)}</b><br>` : ''}<div class="small muted" style="margin-bottom:6px">${esc(memberName(o.member_id))} · ${fmtTime(o.created_at)}</div><div style="white-space:pre-wrap;max-height:360px;overflow:auto">${esc(o.content)}</div></div>`).join('')}` : ''}
     <div class="section-label">Evidence (${evidence.length})</div>
     <div class="list">${evidence.map(e => `<div class="item"><span class="pill accent">${esc(label(e.evidence_type))}</span><div class="grow">${esc(e.summary || '')} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">Open link ↗</a>` : ''}</div><span class="small muted">${fmtTime(e.created_at)}</span></div>`).join('') || '<div class="small muted">No evidence yet.</div>'}</div>
@@ -685,8 +792,12 @@ async function openTask(id) {
   `, { wide: true });
 
   const done = () => { m.close(); rerender(); };
+  const pr = $('#prog', m.wrap);
+  if (pr) { pr.oninput = () => $('#progVal', m.wrap).textContent = pr.value + '%'; const ps = $('#progSave', m.wrap); if (ps) ps.onclick = async () => { await run(sb.from('gg_tasks').update({ progress_pct: Number(pr.value) }).eq('id', id)); toast('Progress saved'); done(); }; }
   $$('[data-to]', m.wrap).forEach(b => b.onclick = async () => {
     const to = b.dataset.to;
+    if (to === 'in_progress' && st === 'planned' && !agentTask) { m.close(); startModal(t); return; }
+    if (to === 'verified') { m.close(); scoreModal(t); return; }
     if (to === 'blocked') {
       modal('Why is it blocked?', fields([{ name: 'reason', label: 'Reason', type: 'textarea', required: true }]), {
         onSubmit: async v => { await run(sb.from('gg_tasks').update({ status: 'blocked', blocked_reason: v.reason }).eq('id', id)); toast('Marked blocked'); done(); }
@@ -714,7 +825,7 @@ async function openTask(id) {
 
 /* ================= APPROVALS ================= */
 function approvalRow(a) {
-  return `<div class="item"><div class="grow"><div class="title">${esc(a.title)}</div>
+  return `<div class="item" ${a.related_type === 'task' && a.related_id ? `data-appr-related="${a.related_id}"` : ''}><div class="grow"><div class="title">${esc(a.title)}</div>
     <div class="small muted">${esc(label(a.approval_type))}${a.amount != null ? ' · <b>' + inr(a.amount) + '</b>' : ''} · from ${esc(memberName(a.requested_by_member_id))} · ${fmtTime(a.created_at)}${a.details?.note ? ' · ' + esc(a.details.note) : ''}</div></div>
     ${a.status === 'pending' && (isCEO() || (a.approver_level === 'manager' && isMgr())) ? `<button class="btn sm good" data-appr="${a.id}" data-to="approved">Approve</button><button class="btn sm" data-appr="${a.id}" data-to="needs_info">Ask why</button><button class="btn sm bad" data-appr="${a.id}" data-to="rejected">Reject</button>` : pill(a.status)}</div>`;
 }
@@ -726,13 +837,23 @@ function wireApprovalRows(el) {
       if (to === 'approved' && a.related_type === 'purchase_order' && a.related_id) await run(sb.from('gg_purchase_orders').update({ status: 'approved' }).eq('id', a.related_id));
       if (to === 'approved' && a.related_type === 'supplier' && a.related_id) await run(sb.from('gg_suppliers').update({ status: 'active' }).eq('id', a.related_id));
       if (a.related_type === 'task' && a.related_id) {
-        if (to === 'approved') await run(sb.from('gg_tasks').update({ status: 'verified' }).eq('id', a.related_id));
+        // approving a task is done through the scoring window (Quality + Effort)
         if (to === 'rejected') await run(sb.from('gg_tasks').update({ status: 'in_progress', blocked_reason: null }).eq('id', a.related_id));
         if (to !== 'approved' && note) await sb.from('gg_task_evidence').insert({ task_id: a.related_id, evidence_type: 'note', summary: (to === 'rejected' ? 'CEO rejected: ' : 'CEO asked: ') + note });
       }
       toast(label(to)); rerender();
     };
-    if (to === 'approved') return decide();
+    if (to === 'approved') {
+      const ap = b.closest('[data-appr-related]');
+      if (ap && ap.dataset.apprRelated) {
+        return (async () => {
+          const t = await run(sb.from('gg_tasks').select('*').eq('id', ap.dataset.apprRelated).single());
+          if (t.status === 'submitted') return scoreModal(t, async () => { await run(sb.from('gg_approvals').update({ status: 'approved', decided_by_user: S.session.user.id, decided_at: new Date().toISOString() }).eq('id', b.dataset.appr)); });
+          return decide();
+        })();
+      }
+      return decide();
+    }
     modal(to === 'rejected' ? 'Reject' : 'Ask for more information', fields([{ name: 'note', label: to === 'rejected' ? 'Reason' : 'Your question', type: 'textarea', required: true }]), { onSubmit: v => decide(v.note) });
   });
 }
@@ -790,7 +911,7 @@ ROUTES.department = async (el, id) => {
     run(sb.from('gg_kpi_values').select('*').order('period_start', { ascending: false })),
   ]);
   const roles = S.core.roles.filter(r => r.department_id === id).sort((a, b) => (b.is_manager - a.is_manager) || a.title.localeCompare(b.title));
-  el.innerHTML = `${head(d.name, '<a href="#/departments">Departments</a> /', `${isCEO() ? '<button class="btn" id="editD">Edit</button>' : ''}${isPeopleAdmin() ? '<button class="btn" id="addSeat">+ Seat</button>' : ''}${isMgr() ? '<button class="btn primary" id="addT">+ Task</button>' : ''}`)}
+  el.innerHTML = `${head(d.name, '<a href="#/departments">Departments</a> /', `${isCEO() ? '<button class="btn" id="editD">Edit</button>' : ''}${isPeopleAdmin() ? '<button class="btn" id="addSeat">+ Seat</button>' : ''}${managesDept(id) ? '<button class="btn primary" id="addT">+ Task</button>' : ''}`)}
   <div class="stack">
     <div class="card"><div class="row">${pill(d.status)}<span class="pill">${esc(label(d.group_name))}</span></div><p style="margin:10px 0 0">${esc(d.description || '')}</p></div>
     <div class="grid g2">
@@ -1199,6 +1320,116 @@ ROUTES.hr = async el => {
       toast('Opening created'); rerender();
     }
   });
+};
+
+/* ================= TEAM OVERVIEW ================= */
+function periodRange(p) {
+  const n = new Date(); const d = new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  let from;
+  if (p === 'week') { from = new Date(d); from.setDate(d.getDate() - ((d.getDay() + 6) % 7)); }
+  else if (p === 'month') from = new Date(d.getFullYear(), d.getMonth(), 1);
+  else { from = new Date(d); from.setDate(d.getDate() - 29); }
+  return { from, to: d };
+}
+const hrs = v => v == null ? '—' : `${Number(v).toFixed(1)} h`;
+ROUTES.overview = async el => {
+  const seeAll = isCEO() || isHR();
+  const allowed = S.core.departments.filter(d => d.status !== 'deactivated' && d.group_name !== 'executive'
+    && (seeAll || S.myDepts.includes(d.id) || S.myMemberDepts.includes(d.id)));
+  let dept = sessionStorage.getItem('ggOvDept');
+  if (dept === null || (dept === '' && !seeAll) || (dept && !allowed.some(d => d.id === dept))) dept = seeAll ? '' : (allowed[0]?.id || '');
+  const per = sessionStorage.getItem('ggOvPer') || 'week';
+  const { from, to } = periodRange(per);
+  const toEnd = new Date(to); toEnd.setDate(toEnd.getDate() + 1);
+  const managerView = seeAll || (dept && S.myDepts.includes(dept));
+
+  let q = sb.from('gg_tasks').select('*').neq('status', 'cancelled').lt('created_at', toEnd.toISOString()).or(`completed_at.is.null,completed_at.gte.${from.toISOString()}`);
+  if (dept) q = q.eq('department_id', dept);
+  if (!managerView) q = q.eq('assignee_member_id', myId());
+  let rq = sb.from('gg_recurring_tasks').select('*').order('title');
+  if (dept) rq = rq.eq('department_id', dept);
+  const [tasks, card, regs, wh] = await Promise.all([
+    run(q),
+    allowed.length || seeAll ? run(sb.rpc('gg_team_scorecard', { p_dept: dept || null, p_from: ymd(from), p_to: ymd(to) })) : [],
+    run(rq),
+    run(sb.from('gg_settings').select('value').eq('key', 'working_hours').maybeSingle()),
+  ]);
+  const doneSet = ['verified', 'approved', 'live'];
+  const total = tasks.length, completed = tasks.filter(t => doneSet.includes(t.status)).length, pending = total - completed;
+  const pct = total ? Math.round((completed / total) * 100) : 0;
+  const active = tasks.filter(t => t.status === 'in_progress').sort((a, b) => new Date(a.planned_finish || 8.64e15) - new Date(b.planned_finish || 8.64e15));
+  const waiting = tasks.filter(t => ['planned', 'blocked', 'submitted'].includes(t.status));
+  const w = wh?.value || { days: [1, 2, 3, 4, 5, 6], start: '09:30', end: '18:30' };
+  const whText = `${w.days.map(d => DAYS[d - 1]).join(', ')} · ${w.start}–${w.end}`;
+  const rows = card || [];
+
+  el.innerHTML = `${head(managerView ? 'Team Overview' : 'My Work', '', `
+    <select id="ovDept" style="width:auto">${seeAll ? `<option value="" ${dept === '' ? 'selected' : ''}>All departments</option>` : ''}${allowed.map(d => `<option value="${d.id}" ${d.id === dept ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+    <div class="tabs">${[['week', 'This week'], ['month', 'This month'], ['30', 'Last 30 days']].map(([k, t]) => `<button data-per="${k}" class="${per === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    ${managerView && dept && managesDept(dept) ? '<button class="btn primary" id="ovNew">+ New task</button>' : ''}`)}
+  <div class="stack">
+    <div class="grid g3">
+      <div class="card stat" style="cursor:default"><div class="ico" style="background:var(--accent-soft)">☰</div><div><div class="num">${total}</div><div class="muted">Total tasks</div></div></div>
+      <div class="card stat" style="cursor:default"><div class="ico" style="background:var(--good-soft)">✓</div><div><div class="num">${completed}</div><div class="muted">Completed</div></div></div>
+      <div class="card" style="display:flex;flex-direction:column;justify-content:center">
+        <div class="row" style="justify-content:space-between"><div><div class="num" style="font-size:26px;font-weight:700">${pending}</div><div class="muted">Pending</div></div><b style="font-size:20px">${pct}%</b></div>
+        <div class="bar" style="height:12px;margin-top:10px"><i style="width:${pct}%;background:var(--good)"></i></div>
+        <div class="small muted" style="margin-top:6px">${completed} of ${total} completed</div>
+      </div>
+    </div>
+
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><h2>In progress now</h2><span class="muted small">Progress updated by the manager or the person doing it</span></div>
+        <div class="list">${active.length ? active.map(t => `<div class="item clickable" data-task="${t.id}"><div class="grow">
+          <div class="row" style="justify-content:space-between"><span class="title">${t.task_type === 'regular' ? '🔁 ' : ''}${esc(t.title)}</span><span class="small"><b>${t.progress_pct}%</b></span></div>
+          <div class="small muted">${esc(memberName(t.assignee_member_id))}${t.planned_finish ? ' · finish ' + fmtTime(t.planned_finish) : ''}${isLate(t) ? ' · <span style="color:var(--bad);font-weight:600">late</span>' : ''}</div>
+          ${progressBar(t.progress_pct, isLate(t))}</div></div>`).join('') : '<div class="empty">Nothing in progress right now.</div>'}</div></div>
+      <div class="card"><div class="card-head"><h2>Waiting</h2><span class="muted small">Not started, blocked or waiting for review</span></div>
+        <div class="list">${waiting.length ? waiting.slice(0, 8).map(taskRow).join('') : '<div class="empty">Nothing waiting.</div>'}</div></div>
+    </div>
+
+    <div class="card"><div class="card-head"><h2>${managerView ? 'Team performance' : 'My performance'}</h2><div class="spacer"></div><span class="small muted">Working hours: ${esc(whText)}${isCEO() ? ' · <a href="#" id="editWh">Edit</a>' : ''}</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Member</th><th>Tasks</th><th>Done</th><th>Pending</th><th>Quality</th><th>Effort</th><th>On time</th><th>On-time %</th><th>Busy</th><th>Idle: no work given</th><th>Idle: work not started</th></tr></thead><tbody>
+      ${rows.length ? rows.map(r => {
+        const human = r.member_type === 'human';
+        const nw = Number(r.idle_no_work_hours || 0), ws = Number(r.idle_waiting_hours || 0);
+        return `<tr class="clickable" data-m="${r.member_id}"><td><div class="row">${avatar({ member_type: r.member_type, full_name: r.full_name })}<b>${esc(r.full_name)}</b></div></td>
+          <td>${r.total}</td><td>${r.completed}</td><td>${r.pending}</td>
+          <td>${fmtScore(r.avg_quality)}</td><td>${fmtScore(r.avg_effort)}</td><td>${fmtScore(r.avg_on_time)}</td><td>${r.on_time_pct == null ? '—' : r.on_time_pct + '%'}</td>
+          <td>${human ? hrs(r.busy_hours) : '<span class="muted small">AI</span>'}</td>
+          <td>${human ? `<span class="${nw >= 8 ? 'pill warn' : ''}">${hrs(nw)}</span>` : '—'}</td>
+          <td>${human ? `<span class="${ws >= 4 ? 'pill bad' : ''}">${hrs(ws)}</span>` : '—'}</td></tr>`;
+      }).join('') : '<tr><td colspan="11" class="empty">No members in this view yet.</td></tr>'}
+      </tbody></table></div>
+      <p class="small muted" style="margin:10px 0 0"><b>Idle: no work given</b> = working hours with no task assigned (a planning issue for the manager). <b>Idle: work not started</b> = the person had tasks but none was in progress. Approved leave is never counted. On time is scored automatically from the planned finish.</p>
+    </div>
+
+    ${managerView ? `<div class="card"><div class="card-head"><h2>Regular tasks</h2><span class="muted small">A new copy is created automatically on each due day</span></div>
+      <div class="list">${regs.length ? regs.map(r => `<div class="item"><div class="grow"><div class="title">🔁 ${esc(r.title)}</div>
+        <div class="small muted">${esc(repeatText(r))} · finish by ${esc(String(r.due_time).slice(0, 5))} · ${r.estimated_hours} h · ${esc(memberName(r.assignee_member_id))}${dept ? '' : ' · ' + esc(deptName(r.department_id))}</div></div>
+        ${pill(r.active ? 'active' : 'paused')}${managesDept(r.department_id) ? `<button class="btn sm" data-reg="${r.id}" data-on="${r.active}">${r.active ? 'Pause' : 'Resume'}</button>` : ''}</div>`).join('') : '<div class="empty">No regular tasks yet. Create one with + New task → Regular task.</div>'}</div></div>` : ''}
+  </div>`;
+
+  $('#ovDept', el).onchange = e => { sessionStorage.setItem('ggOvDept', e.target.value); rerender(); };
+  $$('[data-per]', el).forEach(b => b.onclick = () => { sessionStorage.setItem('ggOvPer', b.dataset.per); rerender(); });
+  $$('[data-task]', el).forEach(n => n.onclick = () => openTask(n.dataset.task));
+  $$('[data-m]', el).forEach(n => n.onclick = () => location.hash = '#/member/' + n.dataset.m);
+  const nb = $('#ovNew', el); if (nb) nb.onclick = () => newTask({ department_id: dept });
+  $$('[data-reg]', el).forEach(b => b.onclick = async () => { await run(sb.from('gg_recurring_tasks').update({ active: b.dataset.on !== 'true' }).eq('id', b.dataset.reg)); toast(b.dataset.on === 'true' ? 'Paused' : 'Resumed'); rerender(); });
+  const ew = $('#editWh', el);
+  if (ew) ew.onclick = e => {
+    e.preventDefault();
+    modal('Working hours', `<div class="field"><span>Working days</span><div class="row">${DAYS.map((d, i) => `<label class="daypick"><input type="checkbox" name="d_${i + 1}" ${w.days.includes(i + 1) ? 'checked' : ''}> ${d}</label>`).join('')}</div></div>
+      <div class="two">${fields([{ name: 'start', label: 'Start', type: 'time', value: w.start, required: true }, { name: 'end', label: 'End', type: 'time', value: w.end, required: true }])}</div>
+      <p class="small muted">Used to count idle time and to create "every working day" regular tasks.</p>`, {
+      onSubmit: async v => {
+        const days = DAYS.map((_, i) => i + 1).filter(n => v['d_' + n]);
+        if (!days.length || v.start >= v.end) { toast('Pick at least one day, and an end after the start', 'err'); return false; }
+        await run(sb.from('gg_settings').update({ value: { days, start: v.start, end: v.end, timezone: 'Asia/Kolkata' }, updated_at: new Date().toISOString() }).eq('key', 'working_hours'));
+        toast('Working hours saved'); rerender();
+      }
+    });
+  };
 };
 
 boot();

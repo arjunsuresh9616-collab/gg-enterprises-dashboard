@@ -208,3 +208,25 @@ tbody tr.clickable:hover { background: #fafaff; }
   .two { grid-template-columns: 1fr; }
   .kv { grid-template-columns: 110px 1fr; }
 }
+
+/* task type choice, stars, scores */
+.choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.choice { text-align: left; border: 2px solid var(--line); background: #fff; border-radius: 14px; padding: 16px; cursor: pointer; font: inherit; display: flex; flex-direction: column; gap: 6px; transition: border-color .12s, transform .12s; }
+.choice:hover { border-color: var(--accent); transform: translateY(-2px); }
+.choice b { font-size: 15px; }
+.choice span { color: var(--ink); }
+.choice small { color: var(--muted); }
+.choice-ic { width: 40px; height: 40px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-size: 20px; font-weight: 700; }
+.stars { display: flex; align-items: center; gap: 2px; }
+.star { background: none; border: none; font-size: 30px; line-height: 1; color: #d9dbe6; cursor: pointer; padding: 0 2px; transition: transform .1s; }
+.star:hover { transform: scale(1.15); }
+.star.on { color: #f5a623; }
+.star-label { margin-left: 10px; }
+.score-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 8px; }
+.score-row > div { background: #f7f7fc; border-radius: 10px; padding: 8px 10px; }
+.score-row small { display: block; color: var(--muted); }
+.score-row b { font-size: 16px; }
+.daypick { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; cursor: pointer; font-size: 13px; }
+.daypick input { width: auto; }
+input[type=range] { padding: 0; accent-color: var(--accent); }
+@media (max-width: 860px) { .choice-grid, .score-row { grid-template-columns: 1fr 1fr; } }
